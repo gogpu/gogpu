@@ -131,6 +131,7 @@ type Config struct {
     LayerShell *LayerShellConfig
     Transparent bool
     PowerPreference github.com/gogpu/gputypes.PowerPreference
+    RequiredFeatures github.com/gogpu/gputypes.Features
     RenderMode RenderMode
     TabbingMode TabbingMode
     TabbingIdentifier string
@@ -154,6 +155,7 @@ method (Config) WithMaxSize(width int, height int) Config
 method (Config) WithMinSize(width int, height int) Config
 method (Config) WithPowerPreference(pref github.com/gogpu/gputypes.PowerPreference) Config
 method (Config) WithRenderMode(mode RenderMode) Config
+method (Config) WithRequiredFeatures(features github.com/gogpu/gputypes.Features) Config
 method (Config) WithResizable(resizable bool) Config
 method (Config) WithSize(width int, height int) Config
 method (Config) WithStartHidden(hidden bool) Config
