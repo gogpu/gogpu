@@ -634,8 +634,9 @@ func (m *gateManager) PollEvents() platform.Event {
 }
 
 // While the compositor gates the next frame, runFrame must block instead of
-// spinning, run onUpdate once per drawn frame, and keep the input events that
-// arrive during the wait.
+// spinning, run onUpdate once per drawn frame, and keep the input events and
+// edges that arrive during the wait: the key pressed at the first wait is
+// still just pressed when onUpdate runs.
 func TestApp_RunFrame_ContinuousWaitsForFrameGate(t *testing.T) {
 	win := &mockFrameGaterWindow{ready: false}
 	mgr := &gateManager{window: win, openAfter: 3}
@@ -652,7 +653,11 @@ func TestApp_RunFrame_ContinuousWaitsForFrameGate(t *testing.T) {
 	app.invalidator = newInvalidator(func() {})
 
 	updates := 0
-	app.onUpdate = func(float64) { updates++ }
+	justPressed := false
+	app.onUpdate = func(float64) {
+		updates++
+		justPressed = app.inputState.Keyboard().JustPressed(input.KeyA)
+	}
 
 	app.runFrame()
 
@@ -664,6 +669,9 @@ func TestApp_RunFrame_ContinuousWaitsForFrameGate(t *testing.T) {
 	}
 	if got := len(app.inputEvents); got != 3 {
 		t.Errorf("input events kept across the wait = %d, want 3", got)
+	}
+	if !justPressed {
+		t.Error("KeyA is not just pressed in onUpdate; the gate wait cleared its edge")
 	}
 }
 
