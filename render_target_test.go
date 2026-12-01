@@ -3,8 +3,8 @@ package gogpu
 import (
 	"testing"
 
+	"github.com/dvoyni/wgpu"
 	"github.com/gogpu/gputypes"
-	"github.com/gogpu/wgpu"
 )
 
 func TestRendererSurfaceFormatIndependent(t *testing.T) {

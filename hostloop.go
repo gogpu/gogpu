@@ -8,7 +8,7 @@ import (
 	"slices"
 	"sync/atomic"
 
-	"github.com/gogpu/gogpu/internal/platform"
+	"github.com/dvoyni/gogpu/internal/platform"
 	"github.com/gogpu/gputypes"
 )
 

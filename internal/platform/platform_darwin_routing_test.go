@@ -7,9 +7,9 @@ import (
 	"testing"
 	"unsafe"
 
-	"github.com/go-webgpu/goffi/ffi"
-	"github.com/go-webgpu/goffi/types"
-	"github.com/gogpu/gogpu/internal/platform/darwin"
+	"github.com/dvoyni/goffi/ffi"
+	"github.com/dvoyni/goffi/types"
+	"github.com/dvoyni/gogpu/internal/platform/darwin"
 )
 
 // AppKit opens windows on the main thread alone, which the darwin package's

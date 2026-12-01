@@ -7,7 +7,7 @@ import (
 	"sync"
 	"unsafe"
 
-	"github.com/go-webgpu/goffi/ffi"
+	"github.com/dvoyni/goffi/ffi"
 )
 
 var fractionalIfaces struct {

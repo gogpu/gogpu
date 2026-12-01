@@ -15,10 +15,10 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/gogpu/gogpu/internal/platform/eventqueue"
-	"github.com/gogpu/gogpu/internal/platform/wayland"
-	"github.com/gogpu/gogpu/internal/platform/x11"
-	"github.com/gogpu/gogpu/internal/platform/xkb"
+	"github.com/dvoyni/gogpu/internal/platform/eventqueue"
+	"github.com/dvoyni/gogpu/internal/platform/wayland"
+	"github.com/dvoyni/gogpu/internal/platform/x11"
+	"github.com/dvoyni/gogpu/internal/platform/xkb"
 	"github.com/gogpu/gpucontext"
 )
 

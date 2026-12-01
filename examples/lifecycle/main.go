@@ -19,7 +19,7 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/gogpu/gogpu"
+	"github.com/dvoyni/gogpu"
 )
 
 func main() {

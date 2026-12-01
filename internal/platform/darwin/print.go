@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"unsafe"
 
-	"github.com/go-webgpu/goffi/ffi"
+	"github.com/dvoyni/goffi/ffi"
 )
 
 var (

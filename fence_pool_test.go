@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dvoyni/wgpu"
+	"github.com/dvoyni/wgpu/hal"
 	"github.com/gogpu/gputypes"
-	"github.com/gogpu/wgpu"
-	"github.com/gogpu/wgpu/hal"
 )
 
 // --- Mock types for submissionTracker testing ---

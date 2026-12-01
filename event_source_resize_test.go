@@ -3,7 +3,7 @@ package gogpu
 import (
 	"testing"
 
-	"github.com/gogpu/gogpu/internal/platform"
+	"github.com/dvoyni/gogpu/internal/platform"
 )
 
 // TestEventSourceOnResizeFiresOnWindowResize is the P2-EVENT-007 regression:

@@ -8,10 +8,10 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/gogpu/gogpu/gpu/types"
-	"github.com/gogpu/gogpu/input"
-	"github.com/gogpu/gogpu/internal/platform"
-	"github.com/gogpu/gogpu/internal/thread"
+	"github.com/dvoyni/gogpu/gpu/types"
+	"github.com/dvoyni/gogpu/input"
+	"github.com/dvoyni/gogpu/internal/platform"
+	"github.com/dvoyni/gogpu/internal/thread"
 	"github.com/gogpu/gpucontext"
 )
 

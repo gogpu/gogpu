@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/gogpu/gogpu/internal/platform"
+	"github.com/dvoyni/gogpu/internal/platform"
 )
 
 type printRequestContextKey struct{}

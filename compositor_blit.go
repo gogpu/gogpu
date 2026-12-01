@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"image"
 
-	"github.com/gogpu/gogpu/internal/compositor"
+	"github.com/dvoyni/gogpu/internal/compositor"
+	"github.com/dvoyni/wgpu"
 	"github.com/gogpu/gpucontext"
-	"github.com/gogpu/wgpu"
 )
 
 // EncodeCompositorBlitPass records a non-MSAA blit render pass to the

@@ -30,7 +30,7 @@ import (
 	"sync/atomic"
 	"unsafe"
 
-	"github.com/go-webgpu/goffi/ffi"
+	"github.com/dvoyni/goffi/ffi"
 )
 
 // FrameCallbackState represents the 3-state machine for frame callback gating.

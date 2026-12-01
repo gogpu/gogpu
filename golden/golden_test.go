@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gogpu/gogpu"
+	"github.com/dvoyni/gogpu"
 )
 
 var errTest = errors.New("test error")

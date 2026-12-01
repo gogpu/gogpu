@@ -72,9 +72,9 @@ jobs:
   #   GOARCH=386 go build ./... fails with
   #   - internal/platform/platform_windows.go:213: constant 18446744073709551614 overflows uintptr
   #     (fixed in the same PR as this comment: the literal became ^uintptr(1));
-  #   - github.com/gogpu/wgpu/core/track: buffer.go:179, encoder_tracker.go:268, texture.go:250:
+  #   - github.com/dvoyni/wgpu/core/track: buffer.go:179, encoder_tracker.go:268, texture.go:250:
   #     constant 4294967294 overflows int;
-  #   - github.com/gogpu/wgpu/internal/raytracing: build.go:198: math.MaxUint32 (4294967295)
+  #   - github.com/dvoyni/wgpu/internal/raytracing: build.go:198: math.MaxUint32 (4294967295)
   #     overflows int.
   # wgpu screens those in v0.34.11 (fix/goarch-386, 1183df5, comparisons moved to uint64).
   # Add the leg — GOARCH=386 go build ./... and go test ./..., as the standard has it —
@@ -344,10 +344,10 @@ jobs:
           fi
         }
 
-        check_ecosystem_dep "github.com/gogpu/wgpu" "gogpu/wgpu"
+        check_ecosystem_dep "github.com/dvoyni/wgpu" "gogpu/wgpu"
         check_ecosystem_dep "github.com/gogpu/naga" "gogpu/naga"
         check_ecosystem_dep "github.com/gogpu/gg" "gogpu/gg"
-        check_ecosystem_dep "github.com/go-webgpu/goffi" "go-webgpu/goffi"
+        check_ecosystem_dep "github.com/dvoyni/goffi" "go-webgpu/goffi"
 
         [ $WARNINGS -gt 0 ] && echo "::warning::$WARNINGS ecosystem dep(s) outdated. Run: go get <dep>@latest"
         exit 0  # Non-blocking
@@ -363,7 +363,7 @@ jobs:
 
     - name: Verify compositor unidirectional deps
       run: |
-        if grep -rn '"github.com/gogpu/gogpu"' internal/compositor/*.go 2>/dev/null; then
+        if grep -rn '"github.com/dvoyni/gogpu"' internal/compositor/*.go 2>/dev/null; then
           echo "::error::internal/compositor imports root package — circular dependency!"
           exit 1
         fi

@@ -8,8 +8,8 @@ import (
 	"sync"
 	"unsafe"
 
-	"github.com/go-webgpu/goffi/ffi"
-	"github.com/go-webgpu/goffi/types"
+	"github.com/dvoyni/goffi/ffi"
+	"github.com/dvoyni/goffi/types"
 )
 
 // cursorState holds the CoreGraphics symbols that move the cursor and detach

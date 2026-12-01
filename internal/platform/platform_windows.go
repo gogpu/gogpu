@@ -12,8 +12,8 @@ import (
 	"unicode/utf16"
 	"unsafe"
 
-	"github.com/gogpu/gogpu/internal/platform/cursorposition"
-	"github.com/gogpu/gogpu/internal/platform/eventqueue"
+	"github.com/dvoyni/gogpu/internal/platform/cursorposition"
+	"github.com/dvoyni/gogpu/internal/platform/eventqueue"
 	"github.com/gogpu/gpucontext"
 	"golang.org/x/sys/windows"
 )

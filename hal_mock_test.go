@@ -1,8 +1,8 @@
 package gogpu
 
 import (
+	"github.com/dvoyni/wgpu"
 	"github.com/gogpu/gputypes"
-	"github.com/gogpu/wgpu"
 )
 
 // mockTexture implements hal.Texture for testing.

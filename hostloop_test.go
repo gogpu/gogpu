@@ -12,14 +12,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gogpu/gogpu/gpu/types"
-	"github.com/gogpu/gogpu/input"
-	"github.com/gogpu/gogpu/internal/compositor"
-	"github.com/gogpu/gogpu/internal/platform"
+	"github.com/dvoyni/gogpu/gpu/types"
+	"github.com/dvoyni/gogpu/input"
+	"github.com/dvoyni/gogpu/internal/compositor"
+	"github.com/dvoyni/gogpu/internal/platform"
+	"github.com/dvoyni/wgpu"
+	"github.com/dvoyni/wgpu/hal"
 	"github.com/gogpu/gpucontext"
 	"github.com/gogpu/gputypes"
-	"github.com/gogpu/wgpu"
-	"github.com/gogpu/wgpu/hal"
 )
 
 // queuedEventManager hands out its windows in order from CreateWindow,

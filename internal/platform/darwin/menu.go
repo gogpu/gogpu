@@ -5,7 +5,7 @@ package darwin
 import (
 	"sync"
 
-	"github.com/go-webgpu/goffi/ffi"
+	"github.com/dvoyni/goffi/ffi"
 )
 
 const roleServices = "services"

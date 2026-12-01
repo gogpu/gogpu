@@ -6,7 +6,7 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/gogpu/gogpu/internal/platform"
+	"github.com/dvoyni/gogpu/internal/platform"
 )
 
 func main() {

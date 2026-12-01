@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/gogpu/gogpu/internal/platform/darwin"
+	"github.com/dvoyni/gogpu/internal/platform/darwin"
 )
 
 var (

@@ -13,7 +13,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/gogpu/gogpu/sound"
+	"github.com/dvoyni/gogpu/sound"
 )
 
 func main() {

@@ -3,12 +3,12 @@
 package native
 
 import (
-	"github.com/gogpu/gogpu/gpu/types"
+	"github.com/dvoyni/gogpu/gpu/types"
 	"github.com/gogpu/gputypes"
 
 	// Importing HAL backends triggers their init() registration with hal.RegisterBackend().
-	_ "github.com/gogpu/wgpu/hal/metal"
-	_ "github.com/gogpu/wgpu/hal/software"
+	_ "github.com/dvoyni/wgpu/hal/metal"
+	_ "github.com/dvoyni/wgpu/hal/software"
 )
 
 // BackendInfo returns the backend display name and mask for the given graphics API.

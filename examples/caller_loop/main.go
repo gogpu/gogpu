@@ -22,8 +22,8 @@ import (
 	"runtime/pprof"
 	"time"
 
-	"github.com/gogpu/gogpu"
-	"github.com/gogpu/gogpu/gpu/types"
+	"github.com/dvoyni/gogpu"
+	"github.com/dvoyni/gogpu/gpu/types"
 )
 
 // HostLoop's calls must run on the OS main thread, locked.

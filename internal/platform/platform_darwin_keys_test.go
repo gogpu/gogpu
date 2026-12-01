@@ -5,7 +5,7 @@ package platform
 import (
 	"testing"
 
-	"github.com/gogpu/gogpu/internal/platform/darwin"
+	"github.com/dvoyni/gogpu/internal/platform/darwin"
 	"github.com/gogpu/gpucontext"
 )
 

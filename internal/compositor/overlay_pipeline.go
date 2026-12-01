@@ -7,8 +7,8 @@ import (
 	"log/slog"
 	"math"
 
+	"github.com/dvoyni/wgpu"
 	"github.com/gogpu/gputypes"
-	"github.com/gogpu/wgpu"
 )
 
 // OverlayUniformSize is the uniform buffer size (vec2<f32> + padding = 16 bytes).

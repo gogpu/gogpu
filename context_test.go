@@ -3,9 +3,9 @@ package gogpu
 import (
 	"testing"
 
-	"github.com/gogpu/gogpu/gmath"
+	"github.com/dvoyni/gogpu/gmath"
+	"github.com/dvoyni/wgpu"
 	"github.com/gogpu/gputypes"
-	"github.com/gogpu/wgpu"
 )
 
 // newTestWgpuDevice creates a *wgpu.Device wrapping a mock HAL device for testing.

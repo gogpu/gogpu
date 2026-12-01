@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/gogpu/gogpu"
+	"github.com/dvoyni/gogpu"
 )
 
 func createDocumentIcon(renderer *gogpu.Renderer) (*gogpu.Texture, error) {

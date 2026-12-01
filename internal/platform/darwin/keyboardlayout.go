@@ -11,8 +11,8 @@ import (
 	"unicode/utf16"
 	"unsafe"
 
-	"github.com/go-webgpu/goffi/ffi"
-	"github.com/go-webgpu/goffi/types"
+	"github.com/dvoyni/goffi/ffi"
+	"github.com/dvoyni/goffi/types"
 )
 
 // UCKeyTranslate's arguments for a key's label: its display character, with

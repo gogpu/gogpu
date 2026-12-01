@@ -5,7 +5,7 @@ import (
 	"image/color"
 	"testing"
 
-	"github.com/gogpu/gogpu/internal/compositor"
+	"github.com/dvoyni/gogpu/internal/compositor"
 	"github.com/gogpu/gpucontext"
 )
 

@@ -1,6 +1,6 @@
 package gogpu
 
-import "github.com/gogpu/gogpu/internal/platform"
+import "github.com/dvoyni/gogpu/internal/platform"
 
 // HeaderAlignment controls the horizontal position of the title in the OS
 // window header bar. It mirrors the Flutter AppBar.centerTitle pattern.

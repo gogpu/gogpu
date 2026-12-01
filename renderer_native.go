@@ -5,7 +5,7 @@ package gogpu
 import (
 	"errors"
 
-	"github.com/gogpu/wgpu/hal"
+	"github.com/dvoyni/wgpu/hal"
 )
 
 // isZeroArea reports whether a surface configure failed on a zero extent,

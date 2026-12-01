@@ -3,7 +3,7 @@ package gogpu
 import (
 	"errors"
 
-	"github.com/gogpu/gogpu/internal/platform"
+	"github.com/dvoyni/gogpu/internal/platform"
 )
 
 // Common errors

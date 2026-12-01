@@ -27,7 +27,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/go-webgpu/goffi/ffi"
+	"github.com/dvoyni/goffi/ffi"
 )
 
 // clipboardMIME is the standard MIME type for UTF-8 text clipboard data.

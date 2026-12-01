@@ -5,8 +5,8 @@ package darwin_test
 import (
 	"testing"
 
-	"github.com/go-webgpu/goffi/ffi"
-	platformdarwin "github.com/gogpu/gogpu/internal/platform/darwin"
+	"github.com/dvoyni/goffi/ffi"
+	platformdarwin "github.com/dvoyni/gogpu/internal/platform/darwin"
 )
 
 // TestAllocateClassPair verifies that a custom ObjC class can be created

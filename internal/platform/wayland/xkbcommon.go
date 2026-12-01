@@ -3,7 +3,7 @@
 package wayland
 
 import (
-	"github.com/gogpu/gogpu/internal/platform/xkb"
+	"github.com/dvoyni/gogpu/internal/platform/xkb"
 )
 
 // XKBHandle is the shared xkbcommon wrapper for keyboard layout handling.

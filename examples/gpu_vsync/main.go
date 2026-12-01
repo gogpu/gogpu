@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/gogpu/gogpu"
-	"github.com/gogpu/gogpu/gmath"
+	"github.com/dvoyni/gogpu"
+	"github.com/dvoyni/gogpu/gmath"
 )
 
 func main() {

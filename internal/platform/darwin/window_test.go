@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	platformdarwin "github.com/gogpu/gogpu/internal/platform/darwin"
+	platformdarwin "github.com/dvoyni/gogpu/internal/platform/darwin"
 )
 
 // TestZoomTogglesTheZoomStateAndReturns zooms a shown window, whose delegate

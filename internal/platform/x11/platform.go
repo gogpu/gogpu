@@ -14,11 +14,11 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/go-webgpu/goffi/ffi"
-	"github.com/go-webgpu/goffi/types"
-	"github.com/gogpu/gogpu/internal/platform/cursorposition"
-	"github.com/gogpu/gogpu/internal/platform/eventqueue"
-	xkbcommon "github.com/gogpu/gogpu/internal/platform/xkb"
+	"github.com/dvoyni/goffi/ffi"
+	"github.com/dvoyni/goffi/types"
+	"github.com/dvoyni/gogpu/internal/platform/cursorposition"
+	"github.com/dvoyni/gogpu/internal/platform/eventqueue"
+	xkbcommon "github.com/dvoyni/gogpu/internal/platform/xkb"
 	"github.com/gogpu/gpucontext"
 )
 

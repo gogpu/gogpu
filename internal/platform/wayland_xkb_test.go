@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gogpu/gogpu/internal/platform/eventqueue"
-	"github.com/gogpu/gogpu/internal/platform/xkb"
+	"github.com/dvoyni/gogpu/internal/platform/eventqueue"
+	"github.com/dvoyni/gogpu/internal/platform/xkb"
 	"github.com/gogpu/gpucontext"
 )
 

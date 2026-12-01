@@ -5,7 +5,7 @@ package platform
 import (
 	"testing"
 
-	"github.com/gogpu/gogpu/internal/platform/x11"
+	"github.com/dvoyni/gogpu/internal/platform/x11"
 )
 
 // TestTranslateX11Event_StampsWindowID guards against the regression this

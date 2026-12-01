@@ -2,7 +2,7 @@
 
 package gogpu
 
-import "github.com/gogpu/gogpu/internal/platform/darwin"
+import "github.com/dvoyni/gogpu/internal/platform/darwin"
 
 func pushFramePool() uintptr { return darwin.PushFramePool() }
 

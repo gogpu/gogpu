@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gogpu/gogpu/internal/platform/eventqueue"
-	xkbcommon "github.com/gogpu/gogpu/internal/platform/xkb"
+	"github.com/dvoyni/gogpu/internal/platform/eventqueue"
+	xkbcommon "github.com/dvoyni/gogpu/internal/platform/xkb"
 )
 
 // X11 keycodes (evdev + 8) of the keys the compose tests press.
