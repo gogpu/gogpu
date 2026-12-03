@@ -143,6 +143,17 @@ func (w *Window) PhysicalSize() (int, int) {
 	return w.config.Width, w.config.Height
 }
 
+// MonitorSize returns the size in device pixels of the monitor the window is
+// on, as App.MonitorSize does for the primary window, which says what each
+// platform reports. ok is false when the window has no platform window or the
+// platform cannot tell.
+func (w *Window) MonitorSize() (width, height int, ok bool) {
+	if w.platWindow != nil {
+		return w.platWindow.MonitorSize()
+	}
+	return 0, 0, false
+}
+
 // Visible returns whether the window is currently visible and rendering.
 func (w *Window) Visible() bool {
 	return w.visible
