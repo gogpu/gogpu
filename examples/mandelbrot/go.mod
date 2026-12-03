@@ -3,7 +3,7 @@ module github.com/gogpu/gogpu/examples/mandelbrot
 go 1.25.0
 
 require (
-	github.com/gogpu/gg v0.52.8
+	github.com/gogpu/gg v0.52.9
 	github.com/gogpu/gogpu v0.56.0
 	github.com/gogpu/gpucontext v0.32.1
 	github.com/gogpu/gputypes v0.9.2
