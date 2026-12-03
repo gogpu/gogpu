@@ -416,6 +416,22 @@ func TestWindow_CursorModeAndScaleFactorAnswerItsPlatformWindow(t *testing.T) {
 	}
 }
 
+func TestWindow_MonitorSizeAnswersItsPlatformWindow(t *testing.T) {
+	w := &Window{platWindow: &mockWindow{monitorW: 1280, monitorH: 800}}
+	if width, height, ok := w.MonitorSize(); !ok || width != 1280 || height != 800 {
+		t.Errorf("MonitorSize() = %d, %d, %v; want 1280, 800, true", width, height, ok)
+	}
+
+	w.platWindow = &mockWindow{}
+	if _, _, ok := w.MonitorSize(); ok {
+		t.Error("MonitorSize() should report ok=false when the platform cannot tell")
+	}
+
+	if width, height, ok := (&Window{}).MonitorSize(); ok || width != 0 || height != 0 {
+		t.Errorf("MonitorSize() with nil platform = %d, %d, %v; want 0, 0, false", width, height, ok)
+	}
+}
+
 func TestWindow_SetCursorPositionAnswersThePlatformsRefusal(t *testing.T) {
 	w := &Window{platWindow: &mockWindow{positionErr: platform.ErrCursorPositionUnsupported}}
 	if err := w.SetCursorPosition(1, 2); !errors.Is(err, ErrCursorPositionUnsupported) {

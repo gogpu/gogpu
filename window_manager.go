@@ -252,6 +252,17 @@ func (w *Window) ScaleFactor() float64 {
 	return 1.0
 }
 
+// MonitorSize returns the size in device pixels of the monitor the window is
+// on, the size fullscreen would cover, as App.MonitorSize does for the
+// primary window. ok is false when the window has no platform window or the
+// platform cannot tell (Wayland).
+func (w *Window) MonitorSize() (width, height int, ok bool) {
+	if w.platWindow != nil {
+		return w.platWindow.MonitorSize()
+	}
+	return 0, 0, false
+}
+
 // WindowManager tracks all open windows in the application.
 // Thread-safe: all methods are protected by a read-write mutex.
 type WindowManager struct {
