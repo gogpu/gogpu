@@ -461,6 +461,29 @@ func (w *Window) BackingScaleFactor() float64 {
 	return scale
 }
 
+// ScreenMetrics returns what the screen most of the window is on measures:
+// its frame, in points, times its backing scale factor, which is the size in
+// device pixels, and that scale factor. ok is false when the window is on no
+// screen.
+func (w *Window) ScreenMetrics() (width, height int, scale float64, ok bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.nsWindow.IsNil() {
+		return 0, 0, 0, false
+	}
+	screen := w.nsWindow.Send(selectors.screen)
+	if screen.IsNil() {
+		return 0, 0, 0, false
+	}
+	frame := screen.GetRect(selectors.frame)
+	scale = screen.GetDouble(selectors.backingScaleFactor)
+	if frame.Size.Width <= 0 || frame.Size.Height <= 0 || scale <= 0 {
+		return 0, 0, 0, false
+	}
+	return int(float64(frame.Size.Width)*scale + 0.5), int(float64(frame.Size.Height)*scale + 0.5), scale, true
+}
+
 // UpdateSize updates the cached size from the actual window size.
 // Stores LOGICAL size in platform points (not physical pixels).
 // Use FramebufferSize() for physical pixel dimensions.
@@ -1048,7 +1071,7 @@ func (w *Window) RequestSize(width, height int) {
 }
 
 // ScreenChangedCh returns a receive-only channel that is signaled when the
-// window moves to a display with a different backing scale factor.
+// window moves to another screen, windowDidChangeScreen:.
 // The channel has capacity 1; multiple rapid transitions are coalesced.
 func (w *Window) ScreenChangedCh() <-chan struct{} {
 	return w.screenChangedCh
