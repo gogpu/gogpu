@@ -241,10 +241,21 @@ type monitorTracker struct {
 	// windowX and windowY are where the window sits on the root window,
 	// read while there are monitors to choose between.
 	windowX, windowY int
-	// reported is the size MonitorSize answered when the window last
-	// reported its monitor, and reportedKnown its ok.
-	reported      MonitorRect
-	reportedKnown bool
+	// monitorsStale and windowMoved hold a RandR event and a ConfigureNotify
+	// of the window until the end of PollEvents' read settles them, once
+	// however many came.
+	monitorsStale, windowMoved bool
+	// reported is what MonitorSize and ScaleFactor answered when the window
+	// last reported its monitor.
+	reported reportedMonitor
+}
+
+// reportedMonitor is what a window reported of its monitor: its size, the
+// scale, and whether it was known.
+type reportedMonitor struct {
+	width, height int
+	scale         float64
+	known         bool
 }
 
 // MonitorSize answers the size in pixels of the RandR 1.5 monitor holding
@@ -278,13 +289,12 @@ func (p *Platform) initMonitors(window ResourceID) {
 		p.readMonitors()
 	}
 	p.readWindowPosition(window)
-	monitor, ok := p.monitorHoldingWindow()
-	p.monitor.reported = monitor
-	p.monitor.reportedKnown = ok
+	p.monitor.reported = p.currentReport()
 }
 
-// handleRandREvent keeps the monitors current when e is a RandR event, and
-// answers whether it was one.
+// handleRandREvent marks the monitors stale when e is a RandR event, keeping
+// the screen's size a ScreenChangeNotify carries, and answers whether it was
+// one.
 func (p *Platform) handleRandREvent(e *UnknownEvent) bool {
 	p.monitor.mu.Lock()
 	defer p.monitor.mu.Unlock()
@@ -296,27 +306,37 @@ func (p *Platform) handleRandREvent(e *UnknownEvent) bool {
 		p.monitor.screenWidth = width
 		p.monitor.screenHeight = height
 	}
-	p.readMonitors()
+	p.monitor.monitorsStale = true
 	return true
 }
 
-// moveWindowOnMonitors reads where w sits on the root window, once it moved
-// or resized, when there are monitors to choose between.
-func (p *Platform) moveWindowOnMonitors(w *x11Window) {
+// markWindowMoved records that the window moved or resized, which may put
+// most of it on another monitor.
+func (p *Platform) markWindowMoved() {
 	p.monitor.mu.Lock()
-	defer p.monitor.mu.Unlock()
-	p.readWindowPosition(w.window)
+	p.monitor.windowMoved = true
+	p.monitor.mu.Unlock()
 }
 
-// reportMonitorChange queues EventTypeMonitorChanged on w when what
-// MonitorSize answers differs from what w last reported.
-func (p *Platform) reportMonitorChange(w *x11Window) {
+// settleMonitor reads again what the RandR events and the window's moves
+// since the last call made stale, once, and queues EventTypeMonitorChanged on
+// w when what MonitorSize and ScaleFactor answer differs from what w last
+// reported.
+func (p *Platform) settleMonitor(w *x11Window) {
 	p.monitor.mu.Lock()
-	monitor, ok := p.monitorHoldingWindow()
-	changed := ok != p.monitor.reportedKnown ||
-		monitor.Width != p.monitor.reported.Width || monitor.Height != p.monitor.reported.Height
-	p.monitor.reported = monitor
-	p.monitor.reportedKnown = ok
+	if !p.monitor.monitorsStale && !p.monitor.windowMoved {
+		p.monitor.mu.Unlock()
+		return
+	}
+	if p.monitor.monitorsStale {
+		p.readMonitors()
+	}
+	p.readWindowPosition(w.window)
+	p.monitor.monitorsStale = false
+	p.monitor.windowMoved = false
+	report := p.currentReport()
+	changed := report != p.monitor.reported
+	p.monitor.reported = report
 	p.monitor.mu.Unlock()
 	if changed {
 		w.queueEvent(PlatformEvent{Type: EventTypeMonitorChanged})
@@ -351,6 +371,16 @@ func (p *Platform) readWindowPosition(window ResourceID) {
 	}
 	p.monitor.windowX = int(x)
 	p.monitor.windowY = int(y)
+}
+
+// currentReport answers what MonitorSize and ScaleFactor answer now, as a
+// window reports it. monitor.mu is held.
+func (p *Platform) currentReport() reportedMonitor {
+	monitor, ok := p.monitorHoldingWindow()
+	if !ok {
+		return reportedMonitor{}
+	}
+	return reportedMonitor{width: monitor.Width, height: monitor.Height, scale: p.ScaleFactor(), known: true}
 }
 
 // monitorHoldingWindow answers the monitor MonitorSize describes: the RandR

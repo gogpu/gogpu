@@ -19,40 +19,30 @@ const outputBindVersion = 2
 // wlOutputModeCurrent is wl_output.mode's flag for the output's current mode.
 const wlOutputModeCurrent = 0x1
 
-// outputInterfaceName is the interface a wl_output global announces.
-const outputInterfaceName = "wl_output"
+// outputMode is a wl_output's mode, in device pixels before its transform,
+// the transform, and its integer scale.
+type outputMode struct {
+	width, height int32
+	transform     int32
+	scale         int32
+}
 
-// outputState is what a wl_output tells about itself: its current mode, in
-// device pixels before its transform, the transform, and its integer scale.
-// The pending values gather an update until wl_output.done applies it.
+// size answers the mode as the screen shows it: a transform that turns it a
+// quarter swaps the width and height.
+func (m outputMode) size() (width, height int32) {
+	if m.transform%2 == 1 { // 90, 270 and their flipped forms
+		return m.height, m.width
+	}
+	return m.width, m.height
+}
+
+// outputState is what a wl_output tells about itself: its current mode, and
+// the update wl_output.done applies.
 type outputState struct {
 	name    uint32 // the global's name, which global_remove names
 	version uint32 // the version bound: below 2, no done follows an update
 
-	width, height int32
-	transform     int32
-	scale         int32
-
-	pendingWidth, pendingHeight int32
-	pendingTransform            int32
-	pendingScale                int32
-}
-
-// size answers the output's current mode as the screen shows it: a
-// transform that turns it a quarter swaps the mode's width and height.
-func (o *outputState) size() (width, height int32) {
-	if o.transform%2 == 1 { // 90, 270 and their flipped forms
-		return o.height, o.width
-	}
-	return o.width, o.height
-}
-
-// apply makes the pending update current.
-func (o *outputState) apply() {
-	o.width = o.pendingWidth
-	o.height = o.pendingHeight
-	o.transform = o.pendingTransform
-	o.scale = o.pendingScale
+	current, pending outputMode
 }
 
 // outputTracker is what each wl_output tells about itself and which of them
@@ -73,7 +63,8 @@ func (t *outputTracker) add(proxy uintptr, name, version uint32) {
 	if t.outputs == nil {
 		t.outputs = map[uintptr]*outputState{}
 	}
-	t.outputs[proxy] = &outputState{name: name, version: version, scale: 1, pendingScale: 1}
+	mode := outputMode{scale: 1}
+	t.outputs[proxy] = &outputState{name: name, version: version, current: mode, pending: mode}
 }
 
 // remove forgets the output of global name, which the surface leaves, and
@@ -91,27 +82,30 @@ func (t *outputTracker) remove(name uint32) uintptr {
 	return 0
 }
 
-// update changes proxy's pending state with change, and applies it at once
-// for an output bound below version 2, which sends no done after it.
-func (t *outputTracker) update(proxy uintptr, change func(*outputState)) {
+// update changes proxy's pending mode with change, and applies it at once
+// for an output bound below version 2, which sends no done after it. It
+// answers whether it applied the mode.
+func (t *outputTracker) update(proxy uintptr, change func(*outputMode)) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	output := t.outputs[proxy]
 	if output == nil {
-		return
+		return false
 	}
-	change(output)
-	if output.version < 2 {
-		output.apply()
+	change(&output.pending)
+	if output.version >= 2 {
+		return false
 	}
+	output.current = output.pending
+	return true
 }
 
-// done applies proxy's pending state.
+// done applies proxy's pending mode.
 func (t *outputTracker) done(proxy uintptr) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if output := t.outputs[proxy]; output != nil {
-		output.apply()
+		output.current = output.pending
 	}
 }
 
@@ -144,11 +138,11 @@ func (t *outputTracker) current() (width, height, scale int, ok bool) {
 	if output == nil {
 		return 0, 0, 0, false
 	}
-	w, h := output.size()
+	w, h := output.current.size()
 	if w <= 0 || h <= 0 {
 		return 0, 0, 0, false
 	}
-	return int(w), int(h), int(max(output.scale, 1)), true
+	return int(w), int(h), int(max(output.current.scale, 1)), true
 }
 
 // proxies answers every bound output proxy.
@@ -234,24 +228,6 @@ func (h *LibwaylandHandle) SurfaceOutput() (width, height, scale int, ok bool) {
 	return h.outputs.current()
 }
 
-// newQueuedRegistry gets a wl_registry of its own on the app queue, through
-// a display wrapper, as OpenLibwayland gets the first: each registry
-// announces every global anew.
-func (h *LibwaylandHandle) newQueuedRegistry() (uintptr, error) {
-	var displayWrapper uintptr
-	wrapperArgs := [1]unsafe.Pointer{unsafe.Pointer(&h.display)}
-	_, _ = ffi.CallFunction(&h.cifCreateWrapper, h.fnCreateWrapper, unsafe.Pointer(&displayWrapper), wrapperArgs[:])
-	if displayWrapper == 0 {
-		return 0, fmt.Errorf("wl_proxy_create_wrapper returned NULL")
-	}
-	setQArgs := [2]unsafe.Pointer{unsafe.Pointer(&displayWrapper), unsafe.Pointer(&h.appQueue)}
-	_, _ = ffi.CallFunction(&h.cifSetQueue, h.fnProxySetQueue, nil, setQArgs[:])
-	registry, err := h.marshalConstructor(displayWrapper, 1, h.registryInterface) // wl_display::get_registry
-	destroyWrapperArgs := [1]unsafe.Pointer{unsafe.Pointer(&displayWrapper)}
-	_, _ = ffi.CallFunction(&h.cifWrapperDestroy, h.fnWrapperDestroy, nil, destroyWrapperArgs[:])
-	return registry, err
-}
-
 // destroyOutputs destroys the output registry and every output it bound.
 func (h *LibwaylandHandle) destroyOutputs() {
 	if h.outputRegistry == 0 {
@@ -287,19 +263,9 @@ func outputHandle(proxy uintptr) *LibwaylandHandle {
 	return outputHandlesByProxy[proxy]
 }
 
-// cStringEquals reports whether the NUL-terminated C string at pointer reads
-// s.
-func cStringEquals(pointer uintptr, s string) bool {
-	if pointer == 0 {
-		return false
-	}
-	bytes := unsafe.Slice((*byte)(unsafe.Pointer(pointer)), len(s)+1) //nolint:govet // C string from libwayland
-	return string(bytes[:len(s)]) == s && bytes[len(s)] == 0
-}
-
 func outputRegistryGlobalCb(_, registry uintptr, name uint32, iface uintptr, version uint32) {
 	h := outputHandle(registry)
-	if h == nil || !cStringEquals(iface, outputInterfaceName) {
+	if h == nil || cstrToString(iface) != InterfaceWlOutput {
 		return
 	}
 	version = min(version, outputBindVersion)
@@ -335,8 +301,9 @@ func outputRegistryGlobalRemoveCb(_, registry uintptr, name uint32) {
 
 func outputGeometryCb(_, output uintptr, _, _, _, _, _ int32, _, _ uintptr, transform int32) {
 	if h := outputHandle(output); h != nil {
-		h.outputs.update(output, func(o *outputState) { o.pendingTransform = transform })
-		h.notifyOutputChanged()
+		if h.outputs.update(output, func(m *outputMode) { m.transform = transform }) {
+			h.notifyOutputChanged()
+		}
 	}
 }
 
@@ -345,11 +312,13 @@ func outputModeCb(_, output uintptr, flags uint32, width, height, _ int32) {
 		return
 	}
 	if h := outputHandle(output); h != nil {
-		h.outputs.update(output, func(o *outputState) {
-			o.pendingWidth = width
-			o.pendingHeight = height
+		applied := h.outputs.update(output, func(m *outputMode) {
+			m.width = width
+			m.height = height
 		})
-		h.notifyOutputChanged()
+		if applied {
+			h.notifyOutputChanged()
+		}
 	}
 }
 
@@ -362,8 +331,9 @@ func outputDoneCb(_, output uintptr) {
 
 func outputScaleCb(_, output uintptr, factor int32) {
 	if h := outputHandle(output); h != nil {
-		h.outputs.update(output, func(o *outputState) { o.pendingScale = factor })
-		h.notifyOutputChanged()
+		if h.outputs.update(output, func(m *outputMode) { m.scale = factor }) {
+			h.notifyOutputChanged()
+		}
 	}
 }
 

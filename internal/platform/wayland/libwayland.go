@@ -318,31 +318,9 @@ func OpenLibwayland(compositorName, compositorVersion, xdgWmBaseName, xdgWmBaseV
 	}
 	h.appQueue = appQueue
 
-	// Step 4c: Create ephemeral display wrapper assigned to appQueue.
-	// wl_proxy_create_wrapper creates a lightweight proxy that inherits
-	// the wrapper's queue to all child objects created through it.
-	// This is the GLFW pattern: wrapper → get_registry → registry on appQueue
-	// → all registry.bind results on appQueue → all child objects on appQueue.
-	var displayWrapper uintptr
-	wrapperArgs := [1]unsafe.Pointer{unsafe.Pointer(&h.display)}
-	_, _ = ffi.CallFunction(&h.cifCreateWrapper, h.fnCreateWrapper, unsafe.Pointer(&displayWrapper), wrapperArgs[:])
-	if displayWrapper == 0 {
-		h.destroyAppQueue()
-		h.disconnectDisplay()
-		return nil, fmt.Errorf("wayland: wl_proxy_create_wrapper returned NULL")
-	}
-	// Assign the wrapper to our app queue — children inherit this queue.
-	setQArgs := [2]unsafe.Pointer{unsafe.Pointer(&displayWrapper), unsafe.Pointer(&appQueue)}
-	_, _ = ffi.CallFunction(&h.cifSetQueue, h.fnProxySetQueue, nil, setQArgs[:])
-
-	// Step 5: Get registry THROUGH the wrapper so it inherits appQueue.
-	// Opcode 1 = wl_display::get_registry. Arg: one new_id (NULL placeholder).
-	registry, err := h.marshalConstructor(displayWrapper, 1, h.registryInterface)
-
-	// Destroy the wrapper — child objects (registry) retain the queue assignment.
-	destroyWrapperArgs := [1]unsafe.Pointer{unsafe.Pointer(&displayWrapper)}
-	_, _ = ffi.CallFunction(&h.cifWrapperDestroy, h.fnWrapperDestroy, nil, destroyWrapperArgs[:])
-
+	// Step 5: Get the registry on appQueue, so every global bound through
+	// it, and every object made from those, lives there too.
+	registry, err := h.newQueuedRegistry()
 	if err != nil {
 		h.destroyAppQueue()
 		h.disconnectDisplay()
@@ -690,6 +668,26 @@ func (h *LibwaylandHandle) marshalConstructor(proxy uintptr, opcode uint32, ifac
 		return 0, fmt.Errorf("wl_proxy_marshal_array_constructor returned NULL (opcode %d)", opcode)
 	}
 	return result, nil
+}
+
+// newQueuedRegistry gets a wl_registry on the app queue, through an
+// ephemeral display wrapper assigned to it, whose children inherit its queue
+// (GLFW's pattern): every global bound through the registry, and every object
+// made from those, lives on the app queue. Each registry announces every
+// global anew.
+func (h *LibwaylandHandle) newQueuedRegistry() (uintptr, error) {
+	var displayWrapper uintptr
+	wrapperArgs := [1]unsafe.Pointer{unsafe.Pointer(&h.display)}
+	_, _ = ffi.CallFunction(&h.cifCreateWrapper, h.fnCreateWrapper, unsafe.Pointer(&displayWrapper), wrapperArgs[:])
+	if displayWrapper == 0 {
+		return 0, fmt.Errorf("wl_proxy_create_wrapper returned NULL")
+	}
+	setQArgs := [2]unsafe.Pointer{unsafe.Pointer(&displayWrapper), unsafe.Pointer(&h.appQueue)}
+	_, _ = ffi.CallFunction(&h.cifSetQueue, h.fnProxySetQueue, nil, setQArgs[:])
+	registry, err := h.marshalConstructor(displayWrapper, 1, h.registryInterface) // wl_display::get_registry
+	destroyWrapperArgs := [1]unsafe.Pointer{unsafe.Pointer(&displayWrapper)}
+	_, _ = ffi.CallFunction(&h.cifWrapperDestroy, h.fnWrapperDestroy, nil, destroyWrapperArgs[:])
+	return registry, err
 }
 
 // registryBind calls wl_proxy_marshal_array_constructor_versioned for untyped new_id (registry.bind).

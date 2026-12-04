@@ -46,9 +46,11 @@ func TestAWindowReportsItsMonitorOnceUntilItChanges(t *testing.T) {
 		t.Error("an unchanged monitor queued EventMonitorChanged")
 	}
 
-	// What the window last reported stands in for another monitor.
+	// What the window last reported, and the HMONITOR it read it from, stand
+	// in for another monitor.
 	other := MonitorMetrics{Width: 1, Height: 1, Scale: 1}
 	window.monitor.record(other, true)
+	window.monitorHandle = 0
 	procSetWindowPos.Call(uintptr(window.hwnd), 0, 60, 60, 0, 0, swpNoSize|swpNoZOrder|swpNoActivate)
 	if countMonitorChanges(p) != 1 {
 		t.Error("a move onto another monitor queued no EventMonitorChanged")

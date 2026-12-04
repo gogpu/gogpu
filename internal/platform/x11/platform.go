@@ -975,6 +975,8 @@ func (p *Platform) PollEvents() PlatformEvent {
 			w.queueEvent(platformEvent)
 		}
 	}
+	// Every event read, the monitor is read again once for all of them.
+	p.settleMonitor(w)
 
 	// Return first queued event, or EventNone if empty.
 	if event, ok := w.dequeueEvent(); ok {
@@ -1026,8 +1028,7 @@ func (p *Platform) handleEvent(event Event) PlatformEvent {
 			}
 			w.eventMu.Unlock()
 			// A move or resize may put most of the window on another monitor.
-			p.moveWindowOnMonitors(w)
-			p.reportMonitorChange(w)
+			p.markWindowMoved()
 			if changed {
 				return PlatformEvent{
 					Type:   EventTypeResize,
@@ -1122,7 +1123,6 @@ func (p *Platform) handleEvent(event Event) PlatformEvent {
 
 	case *UnknownEvent:
 		if p.handleRandREvent(e) {
-			p.reportMonitorChange(w)
 			break
 		}
 		if p.handleUnknownEvent(e) == xkbcommon.LayoutChanged {
