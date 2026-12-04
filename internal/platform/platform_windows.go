@@ -224,6 +224,8 @@ const (
 
 	// DPI change messages
 	wmDpiChanged       = 0x02E0 // WM_DPICHANGED
+	wmDisplayChange    = 0x007E // WM_DISPLAYCHANGE
+	wmWindowPosChanged = 0x0047 // WM_WINDOWPOSCHANGED
 	wmGetDpiScaledSize = 0x02E4 // WM_GETDPISCALEDSIZE (Windows 10 1703+)
 
 	// MonitorFromPoint flags
@@ -585,6 +587,10 @@ type win32Window struct {
 	inSizeMove  bool         // True during modal resize/move loop
 	sizeMu      sync.RWMutex // Protects width, height, inSizeMove for thread-safe access
 
+	// monitor is what the window last reported with EventMonitorChanged,
+	// touched by wndProc alone.
+	monitor monitorReport
+
 	// Mouse state tracking
 	mouseX        float64
 	mouseY        float64
@@ -783,6 +789,12 @@ func monitorDpiFromPoint(x, y int32, usePrimary bool) uint32 {
 	if monitor == 0 {
 		return 96
 	}
+	return monitorDpi(monitor)
+}
+
+// monitorDpi returns the effective DPI of monitor, a HMONITOR. Returns 96 as
+// a safe fallback when the shcore API is unavailable (pre-Win8.1).
+func monitorDpi(monitor uintptr) uint32 {
 	if err := procGetDpiForMonitor.Find(); err != nil {
 		return 96 // shcore.dll not available (pre-Win8.1)
 	}
@@ -979,6 +991,10 @@ func (p *windowsPlatform) createWindowWin32(config Config) (*win32Window, error)
 	p.windowMu.Lock()
 	p.windows[w.hwnd] = w
 	p.windowMu.Unlock()
+
+	// The monitor the window opens on is known without an event; only a
+	// change after this reports one.
+	w.monitor.record(w.MonitorMetrics())
 
 	// IME starts disabled: a focused text widget enables it. Detaching the
 	// context before the first message keeps the IME out of non-text windows.
@@ -1214,19 +1230,23 @@ func (w *win32Window) IsFullscreen() bool {
 	return w.fullscreen
 }
 
-// MonitorSize returns the device-pixel size of the monitor nearest the window,
-// the rect SetFullscreen covers.
-func (w *win32Window) MonitorSize() (width, height int, ok bool) {
+// MonitorMetrics returns the device-pixel size of the monitor holding most of
+// the window, the rect SetFullscreen covers, and its effective DPI as a scale.
+func (w *win32Window) MonitorMetrics() (MonitorMetrics, bool) {
 	monitor, _, _ := procMonitorFromWindow.Call(uintptr(w.hwnd), monitorDefaultToNearest)
 	if monitor == 0 {
-		return 0, 0, false
+		return MonitorMetrics{}, false
 	}
 	var mi monitorInfo
 	mi.cbSize = uint32(unsafe.Sizeof(mi))
 	if ret, _, _ := procGetMonitorInfoW.Call(monitor, uintptr(unsafe.Pointer(&mi))); ret == 0 {
-		return 0, 0, false
+		return MonitorMetrics{}, false
 	}
-	return int(mi.rcMonitor.right - mi.rcMonitor.left), int(mi.rcMonitor.bottom - mi.rcMonitor.top), true
+	return MonitorMetrics{
+		Width:  int(mi.rcMonitor.right - mi.rcMonitor.left),
+		Height: int(mi.rcMonitor.bottom - mi.rcMonitor.top),
+		Scale:  float64(monitorDpi(monitor)) / 96.0,
+	}, true
 }
 
 // RequestSize resizes the window's content area to the given logical size in DIP.
@@ -1534,6 +1554,14 @@ func (w *win32Window) PhysicalSize() (width, height int) {
 	w.sizeMu.RLock()
 	defer w.sizeMu.RUnlock()
 	return w.width, w.height
+}
+
+// reportMonitorChange queues EventMonitorChanged when what MonitorMetrics
+// answers differs from what the window last reported. wndProc calls it.
+func (w *win32Window) reportMonitorChange(p *windowsPlatform) {
+	if w.monitor.record(w.MonitorMetrics()) {
+		p.queueEvent(Event{Type: EventMonitorChanged, WindowID: w.id})
+	}
 }
 
 // scaleFactor returns the DPI scale factor for the window.
@@ -3198,7 +3226,20 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 			PhysicalWidth:  physW,
 			PhysicalHeight: physH,
 		})
+
+		// The monitor's scale changed, whether or not the window moved.
+		w.reportMonitorChange(p)
 		return 0
+
+	case wmWindowPosChanged:
+		// A move or resize may put most of the window on another monitor,
+		// one of the same DPI included, which sends no WM_DPICHANGED.
+		// DefWindowProc below still sends WM_SIZE and WM_MOVE.
+		w.reportMonitorChange(p)
+
+	case wmDisplayChange:
+		// A monitor's resolution changed, or one was added or removed.
+		w.reportMonitorChange(p)
 
 	case wmDestroy:
 		syscall.SyscallN(procPostQuitMessage.Addr(), 0)

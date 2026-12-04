@@ -27,8 +27,7 @@ type mockWindow struct {
 	destroyed       bool
 	visible         bool
 	posX, posY      int
-	monitorW        int
-	monitorH        int
+	monitor         platform.MonitorMetrics
 	hitTestCallback func(float64, float64) gpucontext.HitTestResult
 	closeFn         func() bool
 
@@ -95,8 +94,8 @@ func (m *mockWindow) Maximize()            { m.maximized = !m.maximized }
 func (m *mockWindow) IsMaximized() bool    { return m.maximized }
 func (m *mockWindow) SetFullscreen(v bool) { m.fullscreen = v }
 func (m *mockWindow) IsFullscreen() bool   { return m.fullscreen }
-func (m *mockWindow) MonitorSize() (int, int, bool) {
-	return m.monitorW, m.monitorH, m.monitorW > 0 && m.monitorH > 0
+func (m *mockWindow) MonitorMetrics() (platform.MonitorMetrics, bool) {
+	return m.monitor, m.monitor.Width > 0 && m.monitor.Height > 0
 }
 func (m *mockWindow) Close()               { m.closed = true }
 func (m *mockWindow) Show()                { m.visible = true }

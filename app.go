@@ -919,6 +919,8 @@ func (a *App) classifyEvent(event *platform.Event, lastResize *platform.Event, s
 		a.RequestRedraw()
 	case platform.EventKeyboardLayoutChanged:
 		a.dispatchKeyboardLayoutChanged()
+	case platform.EventMonitorChanged:
+		a.dispatchMonitorChanged(event)
 	case platform.EventDragDrop:
 		if a.onFileDrop != nil {
 			a.onFileDrop(event.DragPaths, event.DragX, event.DragY)
@@ -926,6 +928,14 @@ func (a *App) classifyEvent(event *platform.Event, lastResize *platform.Event, s
 		}
 	}
 	return lastResize, secondaryResizes
+}
+
+// dispatchMonitorChanged handles EventMonitorChanged from the platform: it
+// calls the monitor change callback of the window the event names.
+func (a *App) dispatchMonitorChanged(event *platform.Event) {
+	if w := a.windowManager.getByPlatformID(event.WindowID); w != nil && w.onMonitorChange != nil {
+		w.onMonitorChange()
+	}
 }
 
 // dispatchFocusEvent handles EventFocus from the platform: it records the
@@ -1910,12 +1920,13 @@ func (a *App) IsFullscreen() bool {
 
 // MonitorSize returns the size in device pixels of the monitor the window is
 // on, the size fullscreen would cover. ok is false before the window exists or
-// when the platform cannot tell (Wayland).
+// when the platform cannot tell (Wayland, before the compositor tells).
 func (a *App) MonitorSize() (width, height int, ok bool) {
-	if a.platWindow != nil {
-		return a.platWindow.MonitorSize()
+	if a.platWindow == nil {
+		return 0, 0, false
 	}
-	return 0, 0, false
+	metrics, ok := a.platWindow.MonitorMetrics()
+	return metrics.Width, metrics.Height, ok
 }
 
 // ToggleFullscreen toggles between fullscreen and windowed mode.
