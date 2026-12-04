@@ -53,6 +53,14 @@ type LibwaylandHandle struct {
 	toplevelDecor uintptr // zxdg_toplevel_decoration_v1* proxy
 
 	// Fractional scale and viewporter objects (optional).
+	// outputRegistry is the wl_registry TrackOutputs binds the outputs
+	// through, outputs what they tell and which the surface is on, and
+	// outputChanged the function called when either may have changed.
+	outputRegistry  uintptr
+	outputInterface unsafe.Pointer // &wl_output_interface
+	outputs         outputTracker
+	outputChanged   func()
+
 	fractionalScaleMgr uintptr
 	fractionalScaleObj uintptr
 	viewporter         uintptr
@@ -465,6 +473,8 @@ func (h *LibwaylandHandle) Close() {
 		h.proxyDestroy(h.viewporter)
 		h.viewporter = 0
 	}
+	h.destroyOutputs()
+
 	if h.fractionalScaleObj != 0 {
 		h.marshalVoid(h.fractionalScaleObj, 0) // wp_fractional_scale_v1::destroy (opcode 0)
 		fractionalHandlesMu.Lock()
@@ -580,6 +590,7 @@ func (h *LibwaylandHandle) resolveSymbols() error {
 		{"wl_pointer_interface", &h.pointerInterface},
 		{"wl_keyboard_interface", &h.keyboardInterface},
 		{"wl_touch_interface", &h.touchInterface},
+		{"wl_output_interface", &h.outputInterface},
 	}
 
 	for _, s := range datasyms {
@@ -684,6 +695,12 @@ func (h *LibwaylandHandle) marshalConstructor(proxy uintptr, opcode uint32, ifac
 // registryBind calls wl_proxy_marshal_array_constructor_versioned for untyped new_id (registry.bind).
 // Wire format "usun": name(uint), interface(string), version(uint), new_id.
 func (h *LibwaylandHandle) registryBind(name uint32, iface unsafe.Pointer, version uint32) (uintptr, error) {
+	return h.bindGlobal(h.registry, name, iface, version)
+}
+
+// bindGlobal binds global name at version through registry, as registryBind
+// does through the handle's own registry.
+func (h *LibwaylandHandle) bindGlobal(registry uintptr, name uint32, iface unsafe.Pointer, version uint32) (uintptr, error) {
 	// Build wl_argument array for registry::bind (opcode 0).
 	// Wire format "usun" = 4 arguments:
 	//   [0] uint32: global name
@@ -707,7 +724,7 @@ func (h *LibwaylandHandle) registryBind(name uint32, iface unsafe.Pointer, versi
 
 	var result uintptr
 	args := [5]unsafe.Pointer{
-		unsafe.Pointer(&h.registry),
+		unsafe.Pointer(&registry),
 		unsafe.Pointer(&opcode),
 		unsafe.Pointer(&argPtr),
 		unsafe.Pointer(&ifaceAddr),
