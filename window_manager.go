@@ -127,7 +127,8 @@ func (w *Window) Close() {
 	}
 }
 
-// Size returns the logical window size in platform points (DIP).
+// Size returns the logical window size in platform points (DIP), 0x0 while
+// the window is minimized on Windows.
 func (w *Window) Size() (int, int) {
 	if w.platWindow != nil {
 		return w.platWindow.LogicalSize()
@@ -135,7 +136,8 @@ func (w *Window) Size() (int, int) {
 	return w.config.Width, w.config.Height
 }
 
-// PhysicalSize returns the GPU framebuffer size in device pixels.
+// PhysicalSize returns the GPU framebuffer size in device pixels, 0x0 while
+// the window is minimized on Windows.
 func (w *Window) PhysicalSize() (int, int) {
 	if w.platWindow != nil {
 		return w.platWindow.PhysicalSize()
