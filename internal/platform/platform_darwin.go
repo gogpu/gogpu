@@ -56,6 +56,13 @@ type darwinWindow struct {
 	physW int
 	physH int
 
+	// monitor is what the window last reported with EventMonitorChanged.
+	monitor monitorReport
+	// screenChanged holds a change of the window's screen, or of a screen's
+	// parameters, until pollEvents reports what it changed. A window starts
+	// with one, so the first poll reports a screen not known at creation.
+	screenChanged bool
+
 	// Focus tracking: last known key window status for change detection.
 	lastKeyWindow bool
 	focusInited   bool // true after first pollEvents call
@@ -80,6 +87,14 @@ type darwinPlatform struct {
 	// NSCursor counts hides, so it hides once and any other shape unhides.
 	// Touched only on the main thread.
 	cursorHidden bool
+
+	// screenParametersChanged holds a change of a screen's mode or scale, or
+	// of the set of screens, until PollEvents hands it to every window. Main
+	// thread only.
+	screenParametersChanged bool
+	// screenParametersObserver reports screen parameter changes from Init to
+	// Destroy.
+	screenParametersObserver darwin.ScreenParametersObserver
 }
 
 // newPlatformManager returns a PlatformManager for macOS.
@@ -119,6 +134,11 @@ func (p *darwinPlatform) Init() error {
 		p.hasPending = false
 	}
 
+	p.screenParametersObserver, _ = darwin.ObserveScreenParameterChanges(func() {
+		p.screenParametersChanged = true
+		darwin.WakeEventLoop()
+	})
+
 	return nil
 }
 
@@ -131,6 +151,8 @@ func (p *darwinPlatform) CreateWindow(config Config) (PlatformWindow, error) {
 		startTime: time.Now(),
 		id:        id,
 		events:    eventqueue.New[Event](eventqueue.DefaultCapacity),
+
+		screenChanged: true,
 	}
 
 	windowConfig := darwin.WindowConfig{
@@ -150,6 +172,8 @@ func (p *darwinPlatform) CreateWindow(config Config) (PlatformWindow, error) {
 		return nil, err
 	}
 	w.window = window
+	// The screen the window opens on is known without an event.
+	w.monitor.record(screenMonitorMetrics(window))
 
 	// Create Metal surface for GPU rendering.
 	// Note: Surface is created before window is shown, but drawable size
@@ -256,6 +280,15 @@ func (p *darwinPlatform) PollEvents() Event {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
+	if p.screenParametersChanged {
+		p.screenParametersChanged = false
+		for _, w := range p.windows {
+			w.eventMu.Lock()
+			w.screenChanged = true
+			w.eventMu.Unlock()
+		}
+	}
+
 	for _, w := range p.windows {
 		e := w.pollEvents(p.app)
 		if e.Type != EventNone {
@@ -328,6 +361,8 @@ func (p *darwinPlatform) WakeUp() {
 func (p *darwinPlatform) Destroy() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+
+	p.screenParametersObserver.Stop()
 
 	// Clean up native handlers for all windows before destroying them.
 	for _, w := range p.windows {
@@ -619,13 +654,9 @@ func (dw *darwinPlatformWindow) IsFullscreen() bool {
 	return false
 }
 
-// MonitorSize returns the size in device pixels of the screen most of the
-// window is on.
-func (dw *darwinPlatformWindow) MonitorSize() (width, height int, ok bool) {
-	if dw.window == nil {
-		return 0, 0, false
-	}
-	return dw.window.ScreenPixelSize()
+// MonitorMetrics returns what the screen most of the window is on measures.
+func (dw *darwinPlatformWindow) MonitorMetrics() (MonitorMetrics, bool) {
+	return screenMonitorMetrics(dw.window)
 }
 
 func (dw *darwinPlatformWindow) SetModalFrameCallback(_ func()) {}
@@ -708,6 +739,7 @@ func (w *darwinWindow) pollEvents(app *darwin.Application) Event {
 		// for the next display transition.
 		select {
 		case <-w.window.ScreenChangedCh():
+			w.screenChanged = true
 		default:
 		}
 
@@ -747,6 +779,8 @@ func (w *darwinWindow) pollEvents(app *darwin.Application) Event {
 			})
 		}
 	}
+
+	w.reportScreenChange()
 
 	// Check for focus change — macOS uses key window status.
 	// NSWindow.isKeyWindow is true when the window has keyboard focus.
@@ -2091,4 +2125,31 @@ func (p *darwinPlatform) ShowOpenFileDialog(opts FileDialogOptions) ([]string, e
 
 func (p *darwinPlatform) ShowSaveFileDialog(opts FileDialogOptions) (string, error) {
 	return showSaveFileDialog(opts)
+}
+
+// reportScreenChange queues EventMonitorChanged for the screen the window
+// moved to, or a change of its parameters, once a live resize no longer holds
+// it, when what MonitorMetrics answers differs from what the window last
+// reported. eventMu is held.
+func (w *darwinWindow) reportScreenChange() {
+	if !w.screenChanged || w.window == nil || w.window.InLiveResize() {
+		return
+	}
+	w.screenChanged = false
+	if w.monitor.record(screenMonitorMetrics(w.window)) {
+		w.events.Push(Event{WindowID: w.id, Type: EventMonitorChanged})
+	}
+}
+
+// screenMonitorMetrics answers what the screen most of window is on measures,
+// and false for a window on no screen or none at all.
+func screenMonitorMetrics(window *darwin.Window) (MonitorMetrics, bool) {
+	if window == nil {
+		return MonitorMetrics{}, false
+	}
+	width, height, scale, ok := window.ScreenMetrics()
+	if !ok {
+		return MonitorMetrics{}, false
+	}
+	return MonitorMetrics{Width: width, Height: height, Scale: scale}, true
 }

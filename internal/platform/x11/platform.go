@@ -55,10 +55,11 @@ const (
 	EventTypePointerLeave
 	EventTypeScroll
 	EventTypeExpose
-	EventTypeDragEnter // Files entered window area (XDND)
-	EventTypeDragMove  // Files moving over window
-	EventTypeDragDrop  // Files dropped on window
-	EventTypeDragLeave // Files left window area
+	EventTypeDragEnter      // Files entered window area (XDND)
+	EventTypeDragMove       // Files moving over window
+	EventTypeDragDrop       // Files dropped on window
+	EventTypeDragLeave      // Files left window area
+	EventTypeMonitorChanged // What MonitorSize answers changed
 )
 
 // PlatformEvent represents a platform event.
@@ -180,6 +181,9 @@ type Platform struct {
 
 	// XKB extension (nil if unavailable) — process-level
 	xkb *XkbExtension
+
+	// monitor tracks the monitor the window is on, for MonitorSize.
+	monitor monitorTracker
 
 	// Current keyboard group from XKB (0-3), 0 = first layout
 	xkbGroup int
@@ -443,6 +447,9 @@ func (p *Platform) Init(config Config) error {
 	p.windows[window] = w
 	p.windowMu.Unlock()
 	p.primary = w
+
+	// The monitor the window opens on is known without an event.
+	p.initMonitors(window)
 
 	// Flush to ensure all requests are sent
 	_ = conn.Flush()
@@ -940,6 +947,8 @@ func (p *Platform) PollEvents() PlatformEvent {
 			w.queueEvent(platformEvent)
 		}
 	}
+	// Every event read, the monitor is read again once for all of them.
+	p.settleMonitor(w)
 
 	// Return first queued event, or EventNone if empty.
 	if event, ok := w.dequeueEvent(); ok {
@@ -990,6 +999,8 @@ func (p *Platform) handleEvent(event Event) PlatformEvent {
 				w.height = newHeight
 			}
 			w.eventMu.Unlock()
+			// A move or resize may put most of the window on another monitor.
+			p.markWindowMoved()
 			if changed {
 				return PlatformEvent{
 					Type:   EventTypeResize,
@@ -1083,6 +1094,9 @@ func (p *Platform) handleEvent(event Event) PlatformEvent {
 		p.handleGenericEvent(w, e)
 
 	case *UnknownEvent:
+		if p.handleRandREvent(e) {
+			break
+		}
 		p.handleUnknownEvent(e)
 
 	case *MappingNotifyEvent:
@@ -2447,19 +2461,6 @@ func (p *Platform) IsFullscreen() bool {
 		return false
 	}
 	return w.fullscreen
-}
-
-// ScreenSize returns the default screen's size in pixels. On a multi-head
-// desktop the screen spans every monitor. ok is false without a connection.
-func (p *Platform) ScreenSize() (width, height int, ok bool) {
-	if p.conn == nil {
-		return 0, 0, false
-	}
-	screen := p.conn.DefaultScreen()
-	if screen == nil || screen.WidthInPixels == 0 || screen.HeightInPixels == 0 {
-		return 0, 0, false
-	}
-	return int(screen.WidthInPixels), int(screen.HeightInPixels), true
 }
 
 func (p *Platform) CloseWindow() {

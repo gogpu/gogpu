@@ -221,6 +221,8 @@ const (
 
 	// DPI change messages
 	wmDpiChanged       = 0x02E0 // WM_DPICHANGED
+	wmDisplayChange    = 0x007E // WM_DISPLAYCHANGE
+	wmWindowPosChanged = 0x0047 // WM_WINDOWPOSCHANGED
 	wmGetDpiScaledSize = 0x02E4 // WM_GETDPISCALEDSIZE (Windows 10 1703+)
 
 	// MonitorFromPoint flags
@@ -535,6 +537,14 @@ type monitorInfo struct {
 	dwFlags   uint32
 }
 
+// windowPos is the Win32 WINDOWPOS structure WM_WINDOWPOSCHANGED points to.
+type windowPos struct {
+	hwnd            uintptr
+	hwndInsertAfter uintptr
+	x, y, cx, cy    int32
+	flags           uint32
+}
+
 // win32Size is the Win32 SIZE structure used by WM_GETDPISCALEDSIZE.
 type win32Size struct {
 	cx, cy int32
@@ -572,6 +582,11 @@ type win32Window struct {
 	shouldClose bool
 	inSizeMove  bool         // True during modal resize/move loop
 	sizeMu      sync.RWMutex // Protects width, height, inSizeMove for thread-safe access
+
+	// monitor is what the window last reported with EventMonitorChanged, and
+	// monitorHandle the HMONITOR it was read from, touched by wndProc alone.
+	monitor       monitorReport
+	monitorHandle uintptr
 
 	// Mouse state tracking
 	mouseX        float64
@@ -755,11 +770,17 @@ func monitorDpiFromPoint(x, y int32, usePrimary bool) uint32 {
 	if monitor == 0 {
 		return 96
 	}
+	return monitorDpi(monitor)
+}
+
+// monitorDpi returns the effective DPI of monitor, a HMONITOR. Returns 96 as
+// a safe fallback when the shcore API is unavailable (pre-Win8.1).
+func monitorDpi(monitor uintptr) uint32 {
 	if err := procGetDpiForMonitor.Find(); err != nil {
 		return 96 // shcore.dll not available (pre-Win8.1)
 	}
 	var dpiX, dpiY uint32
-	hr, _, _ := procGetDpiForMonitor.Call(
+	hr, _, _ := syscall.SyscallN(procGetDpiForMonitor.Addr(),
 		monitor,
 		mdtEffectiveDpi,
 		uintptr(unsafe.Pointer(&dpiX)),
@@ -948,6 +969,12 @@ func (p *windowsPlatform) createWindowWin32(config Config) (*win32Window, error)
 	p.windowMu.Lock()
 	p.windows[w.hwnd] = w
 	p.windowMu.Unlock()
+
+	// The monitor the window opens on is known without an event; only a
+	// change after this reports one.
+	monitor, metrics, known := w.readMonitor()
+	w.monitorHandle = monitor
+	w.monitor.record(metrics, known)
 
 	// Enable file drag-and-drop (WM_DROPFILES from shell32).
 	procDragAcceptFiles.Call(uintptr(w.hwnd), 1) // TRUE
@@ -1178,19 +1205,30 @@ func (w *win32Window) IsFullscreen() bool {
 	return w.fullscreen
 }
 
-// MonitorSize returns the device-pixel size of the monitor nearest the window,
-// the rect SetFullscreen covers.
-func (w *win32Window) MonitorSize() (width, height int, ok bool) {
-	monitor, _, _ := procMonitorFromWindow.Call(uintptr(w.hwnd), monitorDefaultToNearest)
+// MonitorMetrics returns the device-pixel size of the monitor holding most of
+// the window, the rect SetFullscreen covers, and its effective DPI as a scale.
+func (w *win32Window) MonitorMetrics() (MonitorMetrics, bool) {
+	_, metrics, ok := w.readMonitor()
+	return metrics, ok
+}
+
+// readMonitor answers the HMONITOR holding most of the window and what it
+// measures.
+func (w *win32Window) readMonitor() (uintptr, MonitorMetrics, bool) {
+	monitor, _, _ := syscall.SyscallN(procMonitorFromWindow.Addr(), uintptr(w.hwnd), monitorDefaultToNearest)
 	if monitor == 0 {
-		return 0, 0, false
+		return 0, MonitorMetrics{}, false
 	}
 	var mi monitorInfo
 	mi.cbSize = uint32(unsafe.Sizeof(mi))
-	if ret, _, _ := procGetMonitorInfoW.Call(monitor, uintptr(unsafe.Pointer(&mi))); ret == 0 {
-		return 0, 0, false
+	if ret, _, _ := syscall.SyscallN(procGetMonitorInfoW.Addr(), monitor, uintptr(unsafe.Pointer(&mi))); ret == 0 {
+		return monitor, MonitorMetrics{}, false
 	}
-	return int(mi.rcMonitor.right - mi.rcMonitor.left), int(mi.rcMonitor.bottom - mi.rcMonitor.top), true
+	return monitor, MonitorMetrics{
+		Width:  int(mi.rcMonitor.right - mi.rcMonitor.left),
+		Height: int(mi.rcMonitor.bottom - mi.rcMonitor.top),
+		Scale:  float64(monitorDpi(monitor)) / 96.0,
+	}, true
 }
 
 // RequestSize resizes the window's content area to the given logical size in DIP.
@@ -1422,6 +1460,16 @@ func (w *win32Window) PhysicalSize() (width, height int) {
 	w.sizeMu.RLock()
 	defer w.sizeMu.RUnlock()
 	return w.width, w.height
+}
+
+// reportMonitorChange queues EventMonitorChanged when what MonitorMetrics
+// answers differs from what the window last reported. wndProc calls it.
+func (w *win32Window) reportMonitorChange(p *windowsPlatform) {
+	monitor, metrics, known := w.readMonitor()
+	w.monitorHandle = monitor
+	if w.monitor.record(metrics, known) {
+		p.queueEvent(Event{Type: EventMonitorChanged, WindowID: w.id})
+	}
 }
 
 // scaleFactor returns the DPI scale factor for the window.
@@ -3091,7 +3139,27 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 			PhysicalWidth:  physW,
 			PhysicalHeight: physH,
 		})
+
+		// The monitor's scale changed, whether or not the window moved.
+		w.reportMonitorChange(p)
 		return 0
+
+	case wmWindowPosChanged:
+		// A move or resize may put most of the window on another monitor,
+		// one of the same DPI included, which sends no WM_DPICHANGED: it is
+		// read again only when the monitor holding most of it is another.
+		// DefWindowProc below still sends WM_SIZE and WM_MOVE.
+		pos := (*windowPos)(unsafe.Pointer(lParam)) //nolint:govet // lParam is WINDOWPOS*
+		if pos.flags&(swpNoMove|swpNoSize) != swpNoMove|swpNoSize {
+			monitor, _, _ := syscall.SyscallN(procMonitorFromWindow.Addr(), uintptr(w.hwnd), monitorDefaultToNearest)
+			if monitor != w.monitorHandle {
+				w.reportMonitorChange(p)
+			}
+		}
+
+	case wmDisplayChange:
+		// A monitor's resolution changed, or one was added or removed.
+		w.reportMonitorChange(p)
 
 	case wmDestroy:
 		procPostQuitMessage.Call(0)

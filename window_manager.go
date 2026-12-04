@@ -46,6 +46,8 @@ type Window struct {
 	onPointer    func(gpucontext.PointerEvent)
 	onScroll     func(gpucontext.ScrollEvent)
 	visible      bool
+	// onMonitorChange is called when what MonitorMetrics answers changes.
+	onMonitorChange func()
 }
 
 // ID returns the unique identifier for this window.
@@ -63,6 +65,16 @@ func (w *Window) SetOnDraw(fn func(*Context)) {
 // SetOnResize sets the per-window resize callback.
 func (w *Window) SetOnResize(fn func(int, int)) {
 	w.onResize = fn
+}
+
+// SetOnMonitorChange sets the callback called when what MonitorMetrics
+// answers for this window changes: the window moved to another monitor, the
+// monitor's mode or scale changed, or the monitor became known or unknown. It
+// is called on the thread that pumps events, inside the pump, as SetOnResize's
+// callback is. A window opens on a monitor without a call: read
+// MonitorMetrics once it is open.
+func (w *Window) SetOnMonitorChange(fn func()) {
+	w.onMonitorChange = fn
 }
 
 // SetOnClose sets the close request callback.
@@ -148,10 +160,8 @@ func (w *Window) PhysicalSize() (int, int) {
 // platform reports. ok is false when the window has no platform window or the
 // platform cannot tell.
 func (w *Window) MonitorSize() (width, height int, ok bool) {
-	if w.platWindow != nil {
-		return w.platWindow.MonitorSize()
-	}
-	return 0, 0, false
+	width, height, _, ok = w.MonitorMetrics()
+	return width, height, ok
 }
 
 // Visible returns whether the window is currently visible and rendering.
@@ -188,6 +198,29 @@ func (w *Window) SetSize(width, height int) {
 	if w.platWindow != nil {
 		w.platWindow.RequestSize(width, height)
 	}
+}
+
+// MonitorMetrics returns what the monitor the window is on measures: its size
+// in device pixels, the size fullscreen would cover, and its own scale, 1.0
+// standard and 2.0 Retina/HiDPI, which may differ from the window's scale
+// where the platform scales windows alike. ok is false when the
+// window has no platform window or the platform cannot tell.
+//
+// The monitor is the one holding most of the window on Windows and macOS,
+// and on X11 with RandR 1.5; without it, X11 answers the default screen,
+// which spans every monitor of a multi-head desktop. On Wayland it is the
+// output the window entered last, unknown until the compositor tells. X11's
+// scale is the process-wide one. SetOnMonitorChange tells when the answer
+// changes.
+func (w *Window) MonitorMetrics() (width, height int, scale float64, ok bool) {
+	if w.platWindow == nil {
+		return 0, 0, 0, false
+	}
+	metrics, ok := w.platWindow.MonitorMetrics()
+	if !ok {
+		return 0, 0, 0, false
+	}
+	return metrics.Width, metrics.Height, metrics.Scale, true
 }
 
 // WindowManager tracks all open windows in the application.
