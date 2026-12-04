@@ -866,6 +866,26 @@ func TestApp_FocusEvent_SetsFocusedWindow(t *testing.T) {
 	}
 }
 
+func TestApp_MonitorChangedEvent_ReachesItsWindowAlone(t *testing.T) {
+	app := newTestApp()
+	firstID := platform.NewWindowID()
+	secondID := platform.NewWindowID()
+	first := addTestWindow(app, firstID)
+	second := addTestWindow(app, secondID)
+	firstCalls := 0
+	secondCalls := 0
+	first.SetOnMonitorChange(func() { firstCalls++ })
+	second.SetOnMonitorChange(func() { secondCalls++ })
+
+	app.classifyEvent(&platform.Event{Type: platform.EventMonitorChanged, WindowID: secondID}, nil, nil)
+	app.classifyEvent(&platform.Event{Type: platform.EventMonitorChanged, WindowID: secondID}, nil, nil)
+	app.classifyEvent(&platform.Event{Type: platform.EventMonitorChanged, WindowID: platform.NewWindowID()}, nil, nil)
+
+	if firstCalls != 0 || secondCalls != 2 {
+		t.Errorf("monitor change calls = %d and %d, want 0 and 2", firstCalls, secondCalls)
+	}
+}
+
 func TestApp_HandleSecondaryResize_NilWindow(t *testing.T) {
 	app := &App{
 		windowManager: newWindowManager(),

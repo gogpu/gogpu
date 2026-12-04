@@ -123,7 +123,23 @@ const (
 	EventIMECanceled
 	EventIMEDisabled
 	EventIMEDeleteSurrounding
+
+	// EventMonitorChanged reports that what PlatformWindow.MonitorMetrics
+	// answers for the window changed: it moved to another monitor, the
+	// monitor's mode or scale changed, or the monitor became known.
+	EventMonitorChanged
 )
+
+// MonitorMetrics is what the monitor a window is on measures.
+type MonitorMetrics struct {
+	// Width and Height are the monitor's size in device pixels, the area
+	// fullscreen covers.
+	Width, Height int
+
+	// Scale is the monitor's own DPI scale factor: 1.0 standard, 2.0
+	// Retina/HiDPI.
+	Scale float64
+}
 
 // PrepareFrameResult contains per-frame surface state from the platform layer.
 // Returned by PrepareFrame to inform the renderer about scale/size changes.
@@ -290,6 +306,19 @@ type PlatformWindow interface {
 
 	// IsFullscreen returns true if the window is currently in fullscreen mode.
 	IsFullscreen() bool
+
+	// MonitorMetrics returns what the monitor the window is on measures: its
+	// size in device pixels, the size fullscreen would cover, and its own
+	// scale. ok is false when the platform cannot tell. EventMonitorChanged
+	// tells when the answer changes.
+	// On Windows: the monitor holding most of the window, its effective DPI.
+	// On macOS: the window's screen, its frame times its backing scale factor.
+	// On X11: the RandR 1.5 monitor holding most of the window, or without it
+	// the default screen, which spans every monitor of a multi-head desktop;
+	// the scale is the process-wide one.
+	// On Wayland: the output the window entered last, unknown before the first.
+	// On Browser: screen.width/height times devicePixelRatio.
+	MonitorMetrics() (MonitorMetrics, bool)
 
 	// SetHitTestCallback sets the callback for custom hit testing in frameless mode.
 	SetHitTestCallback(fn func(x, y float64) gpucontext.HitTestResult)
