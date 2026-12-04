@@ -3102,8 +3102,11 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 		newWidth := int(lParam & 0xFFFF)
 		newHeight := int((lParam >> 16) & 0xFFFF)
 
+		// A zero size is kept too: a minimized window has no client area, so
+		// it reports 0x0 until the restore's WM_SIZE, as GetClientRect
+		// answers, and a frame loop draws nothing meanwhile.
 		w.sizeMu.Lock()
-		sizeChanged := newWidth > 0 && newHeight > 0 && (newWidth != w.width || newHeight != w.height)
+		sizeChanged := newWidth != w.width || newHeight != w.height
 		inSizeMove := w.inSizeMove
 		if sizeChanged {
 			w.width = newWidth
