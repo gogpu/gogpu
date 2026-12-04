@@ -89,6 +89,8 @@ func fractionalPreferredScaleCb(_, scaleObj, scale uintptr) {
 	h.scaleMu.Lock()
 	h.fractionalScale = float64(scale) / 120.0
 	h.scaleMu.Unlock()
+	// The monitor's scale is the surface's preferred one.
+	h.notifyOutputChanged()
 }
 
 func (h *LibwaylandHandle) SetupFractionalScale(scaleName, scaleVersion, viewporterName, viewporterVersion uint32) error {

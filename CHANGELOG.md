@@ -42,6 +42,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on the window it is called on, as the `App` versions act on the primary window. On Windows and macOS the cursor shape was process-wide: each window
   now keeps its own, shown while the pointer is over its content area, on macOS while the window is key, and
   `CursorNone` hides the cursor over that window alone.
+- **Monitor metrics and their changes** (@dvoyni). `Window.MonitorMetrics` answers the size in device pixels and the
+  own scale of the monitor a window is on: the one holding most of it on Windows, macOS and X11 with RandR 1.5, without
+  which X11 answers the default screen, and the output it entered last on Wayland, unknown until the compositor tells.
+  `Window.SetOnMonitorChange` reports a move to another monitor and a change of the monitor's mode or scale. macOS now
+  answers the window's own screen, not the main screen, and Windows reports a move between two monitors of the same DPI.
 - **Per-window focus** (@dvoyni). `Window.SetOnFocus` reports to each window its own gain and loss of keyboard focus,
   beside `App.OnFocus`, which reports every window's.
 - **Key labels and layout changes** (@dvoyni). `App.KeyLabel` answers the character the current keyboard layout

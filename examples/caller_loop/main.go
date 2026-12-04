@@ -3,8 +3,9 @@
 // up the device with no window, and NewWindow opens one. It clears each
 // frame to a shifting color and prints, every second, the pump and frame
 // counts, allocations per pump and per frame, and the longest PumpEvents,
-// BeginFrame and EndFrame. Use it to check a platform by hand: move, resize,
-// minimize and restore, and close the window.
+// BeginFrame and EndFrame, and the monitor the window is on as it opens and
+// each time it changes. Use it to check a platform by hand: move, resize,
+// minimize and restore, move to another monitor, and close the window.
 //
 //	go run ./examples/caller_loop -api vulkan
 //	go run ./examples/caller_loop -api dx12
@@ -65,7 +66,13 @@ func main() {
 		log.Fatal(err)
 	}
 	window.SetOnResize(func(width, height int) { fmt.Printf("resize %dx%d\n", width, height) })
+	printMonitor := func(when string) {
+		width, height, scale, ok := window.MonitorMetrics()
+		fmt.Printf("monitor %s: %dx%d scale %v known %v\n", when, width, height, scale, ok)
+	}
+	window.SetOnMonitorChange(func() { printMonitor("changed") })
 	window.Show()
+	printMonitor("at open")
 
 	allocations := []metrics.Sample{{Name: "/gc/heap/allocs:objects"}}
 	allocationCount := func() uint64 {

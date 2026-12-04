@@ -430,7 +430,7 @@ func TestApp_MonitorSize_NilPlatWindow(t *testing.T) {
 }
 
 func TestApp_MonitorSize_WithPlatWindow(t *testing.T) {
-	app := &App{platWindow: &mockWindow{monitorW: 2560, monitorH: 1440}}
+	app := &App{platWindow: &mockWindow{monitor: platform.MonitorMetrics{Width: 2560, Height: 1440, Scale: 1}}}
 	if w, h, ok := app.MonitorSize(); !ok || w != 2560 || h != 1440 {
 		t.Errorf("MonitorSize() = %d, %d, %v; want 2560, 1440, true", w, h, ok)
 	}

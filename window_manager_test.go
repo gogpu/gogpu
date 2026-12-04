@@ -416,8 +416,24 @@ func TestWindow_CursorModeAndScaleFactorAnswerItsPlatformWindow(t *testing.T) {
 	}
 }
 
+func TestWindow_MonitorMetricsAnswersItsPlatformWindow(t *testing.T) {
+	w := &Window{platWindow: &mockWindow{monitor: platform.MonitorMetrics{Width: 3024, Height: 1964, Scale: 2}}}
+	if width, height, scale, ok := w.MonitorMetrics(); !ok || width != 3024 || height != 1964 || scale != 2 {
+		t.Errorf("MonitorMetrics() = %d, %d, %v, %v; want 3024, 1964, 2, true", width, height, scale, ok)
+	}
+
+	w.platWindow = &mockWindow{}
+	if width, height, scale, ok := w.MonitorMetrics(); ok || width != 0 || height != 0 || scale != 0 {
+		t.Errorf("MonitorMetrics() the platform cannot tell = %d, %d, %v, %v; want 0, 0, 0, false", width, height, scale, ok)
+	}
+
+	if _, _, _, ok := (&Window{}).MonitorMetrics(); ok {
+		t.Error("MonitorMetrics() with nil platform should report ok=false")
+	}
+}
+
 func TestWindow_MonitorSizeAnswersItsPlatformWindow(t *testing.T) {
-	w := &Window{platWindow: &mockWindow{monitorW: 1280, monitorH: 800}}
+	w := &Window{platWindow: &mockWindow{monitor: platform.MonitorMetrics{Width: 1280, Height: 800, Scale: 1}}}
 	if width, height, ok := w.MonitorSize(); !ok || width != 1280 || height != 800 {
 		t.Errorf("MonitorSize() = %d, %d, %v; want 1280, 800, true", width, height, ok)
 	}
