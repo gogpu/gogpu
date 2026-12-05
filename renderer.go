@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -269,8 +270,14 @@ type Renderer struct {
 	adapter  *wgpu.Adapter
 	device   *wgpu.Device
 
-	// Surface format — device-level constant, same for all windows
+	// surfaceFormat is every window surface's format, and that of gogpu's own
+	// pipelines and offscreen render: BGRA8Unorm until the first surface takes
+	// the first of BGRA8Unorm and RGBA8Unorm it offers (takeSurfaceFormat).
 	surfaceFormat gputypes.TextureFormat
+
+	// surfaceFormatTaken is set once the first surface took surfaceFormat: a
+	// later surface must offer it.
+	surfaceFormatTaken bool
 
 	// Backend metadata
 	backendName string
@@ -377,7 +384,10 @@ func newRenderer(platWin platform.PlatformWindow, graphicsAPI types.GraphicsAPI,
 		return r, err
 	}
 
-	// Phase 4: Configure surface dimensions.
+	// Phase 4: Take the format the surface offers, and configure its dimensions.
+	if err := r.takeSurfaceFormat(r.primary); err != nil {
+		return r, err
+	}
 	if err := r.configureSurface(r.primary); err != nil {
 		return r, err
 	}
@@ -609,8 +619,29 @@ func (r *Renderer) createSurface(ws *RenderTarget) error {
 	}
 	ws.surface = surface
 	ws.state = SurfaceReady
-	ws.format = r.surfaceFormat
 	return nil
+}
+
+// preferredSurfaceFormats are the formats a surface is configured with, the
+// first offered taken. Android's Vulkan offers RGBA8Unorm and never BGRA8Unorm.
+var preferredSurfaceFormats = []gputypes.TextureFormat{
+	gputypes.TextureFormatBGRA8Unorm,
+	gputypes.TextureFormatRGBA8Unorm,
+}
+
+// pickSurfaceFormat answers the first of candidates capabilities offers, and an error
+// naming what it offers when it offers none. Capabilities that name no format
+// answer the first candidate.
+func pickSurfaceFormat(capabilities *wgpu.SurfaceCapabilities, candidates []gputypes.TextureFormat) (gputypes.TextureFormat, error) {
+	if capabilities == nil || len(capabilities.Formats) == 0 {
+		return candidates[0], nil
+	}
+	for _, format := range candidates {
+		if slices.Contains(capabilities.Formats, format) {
+			return format, nil
+		}
+	}
+	return gputypes.TextureFormatUndefined, fmt.Errorf("gogpu: the surface offers %v, none of %v", capabilities.Formats, candidates)
 }
 
 // configureSurface configures the surface with the current window dimensions.
@@ -636,7 +667,7 @@ func (r *Renderer) configureSurface(ws *RenderTarget) error {
 
 // configure configures the wgpu surface with current dimensions and format.
 func (ws *RenderTarget) configure(device *wgpu.Device, adapter *wgpu.Adapter) error {
-	caps := adapter.GetSurfaceCapabilities(ws.surface)
+	caps := surfaceCapabilitiesFn(adapter, ws.surface)
 	presentMode := resolvePresentMode(caps, ws.vsync)
 	alphaMode := resolveAlphaMode(caps, ws.transparent)
 
@@ -829,11 +860,13 @@ func (ws *RenderTarget) CanRender() bool {
 	return ws.state == SurfaceConfigured && ws.surface != nil
 }
 
-// configureSurfaceFn configures a surface and unconfigureSurfaceFn
-// unconfigures it, and acquireSurfaceTextureFn and presentSurfaceTextureFn
-// acquire and present its texture; replaced in tests to fail as a driver
+// surfaceCapabilitiesFn answers what a surface offers, configureSurfaceFn
+// configures it and unconfigureSurfaceFn unconfigures it, and
+// acquireSurfaceTextureFn and presentSurfaceTextureFn acquire and present its
+// texture; replaced in tests to offer what a driver does, to fail as one
 // does, or to record the call.
 var (
+	surfaceCapabilitiesFn   = (*wgpu.Adapter).GetSurfaceCapabilities
 	configureSurfaceFn      = (*wgpu.Surface).Configure
 	unconfigureSurfaceFn    = (*wgpu.Surface).Unconfigure
 	acquireSurfaceTextureFn = (*wgpu.Surface).GetCurrentTexture
@@ -2469,49 +2502,7 @@ func (r *Renderer) replaceDevice(targets []*RenderTarget) error {
 // releaseDevice releases the objects the renderer shares between windows on
 // the device, then the device. Each pipeline is made again at its first use.
 func (r *Renderer) releaseDevice() {
-	// Release cached texture bind groups (device-level, shared)
-	for view, bg := range r.texBindGroupCache {
-		bg.Release()
-		delete(r.texBindGroupCache, view)
-	}
-
-	r.destroyBlitPipeline()
-
-	// Release textured quad pipeline resources (reverse order)
-	if r.texQuadPipelineLayout != nil {
-		r.texQuadPipelineLayout.Release()
-		r.texQuadPipelineLayout = nil
-	}
-	if r.texQuadTextureLayout != nil {
-		r.texQuadTextureLayout.Release()
-		r.texQuadTextureLayout = nil
-	}
-	if r.texQuadUniformLayout != nil {
-		r.texQuadUniformLayout.Release()
-		r.texQuadUniformLayout = nil
-	}
-	r.texQuadUniformData = nil
-	r.texQuadPipelineInited = false
-	if r.texQuadShader != nil {
-		r.texQuadShader.Release()
-		r.texQuadShader = nil
-	}
-	if r.texQuadPipeline != nil {
-		r.texQuadPipeline.Release()
-		r.texQuadPipeline = nil
-	}
-	if r.triangleShader != nil {
-		r.triangleShader.Release()
-		r.triangleShader = nil
-	}
-	if r.trianglePipeline != nil {
-		r.trianglePipeline.Release()
-		r.trianglePipeline = nil
-	}
-	if r.trianglePipelineLayout != nil {
-		r.trianglePipelineLayout.Release()
-		r.trianglePipelineLayout = nil
-	}
+	r.destroyPipelines()
 
 	// Destroy shared GPU resources in reverse order of creation
 	if r.device != nil {
@@ -2579,4 +2570,74 @@ func (ws *RenderTarget) destroy() {
 		ws.surface = nil
 	}
 	ws.state = SurfaceNone
+}
+
+// takeSurfaceFormat sets target's format to the renderer's surface format. The
+// first surface picks it from what it offers; a later surface that does not
+// offer it answers an error. A first format other than the one gogpu's
+// pipelines were built in releases them, to be built again at their next use.
+func (r *Renderer) takeSurfaceFormat(target *RenderTarget) error {
+	candidates := preferredSurfaceFormats
+	if r.surfaceFormatTaken {
+		candidates = []gputypes.TextureFormat{r.surfaceFormat}
+	}
+	format, err := pickSurfaceFormat(surfaceCapabilitiesFn(r.adapter, target.surface), candidates)
+	if err != nil {
+		return err
+	}
+	if format != r.surfaceFormat {
+		r.destroyPipelines()
+		r.surfaceFormat = format
+	}
+	r.surfaceFormatTaken = true
+	target.format = format
+	return nil
+}
+
+// destroyPipelines releases gogpu's own pipelines and the bind groups cached
+// for them, each made again at its first use.
+func (r *Renderer) destroyPipelines() {
+	// Release cached texture bind groups (device-level, shared)
+	for view, bg := range r.texBindGroupCache {
+		bg.Release()
+		delete(r.texBindGroupCache, view)
+	}
+
+	r.destroyBlitPipeline()
+
+	// Release textured quad pipeline resources (reverse order)
+	if r.texQuadPipelineLayout != nil {
+		r.texQuadPipelineLayout.Release()
+		r.texQuadPipelineLayout = nil
+	}
+	if r.texQuadTextureLayout != nil {
+		r.texQuadTextureLayout.Release()
+		r.texQuadTextureLayout = nil
+	}
+	if r.texQuadUniformLayout != nil {
+		r.texQuadUniformLayout.Release()
+		r.texQuadUniformLayout = nil
+	}
+	r.texQuadUniformData = nil
+	r.texQuadPipelineInited = false
+	if r.texQuadShader != nil {
+		r.texQuadShader.Release()
+		r.texQuadShader = nil
+	}
+	if r.texQuadPipeline != nil {
+		r.texQuadPipeline.Release()
+		r.texQuadPipeline = nil
+	}
+	if r.triangleShader != nil {
+		r.triangleShader.Release()
+		r.triangleShader = nil
+	}
+	if r.trianglePipeline != nil {
+		r.trianglePipeline.Release()
+		r.trianglePipeline = nil
+	}
+	if r.trianglePipelineLayout != nil {
+		r.trianglePipelineLayout.Release()
+		r.trianglePipelineLayout = nil
+	}
 }

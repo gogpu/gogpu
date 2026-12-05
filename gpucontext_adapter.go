@@ -41,7 +41,9 @@ func (a *gpuContextAdapter) Queue() gpucontext.Queue {
 	return wgpu.QueueToHandle(a.renderer.device.Queue())
 }
 
-// SurfaceFormat returns the preferred texture format for the surface.
+// SurfaceFormat returns every window surface's format: the first of
+// BGRA8Unorm and RGBA8Unorm the first surface offered, and BGRA8Unorm until
+// one is made. Window.SurfaceFormat answers it for a window that has one.
 func (a *gpuContextAdapter) SurfaceFormat() gputypes.TextureFormat {
 	if a.renderer == nil {
 		return gputypes.TextureFormatUndefined

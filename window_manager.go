@@ -7,7 +7,7 @@ import (
 
 	"github.com/gogpu/gogpu/internal/platform"
 	"github.com/gogpu/gpucontext"
-	"github.com/gogpu/wgpu"
+	"github.com/gogpu/gputypes"
 )
 
 // WindowID uniquely identifies a window within the application. Zero is invalid.
@@ -174,6 +174,17 @@ func (w *Window) PhysicalSize() (int, int) {
 		return w.platWindow.PhysicalSize()
 	}
 	return w.config.Width, w.config.Height
+}
+
+// SurfaceFormat returns the format of the window's surface, and of the
+// texture view each frame draws into: the first of BGRA8Unorm and
+// RGBA8Unorm the app's first surface offered, RGBA8Unorm on Android.
+// Undefined while the window has no surface.
+func (w *Window) SurfaceFormat() gputypes.TextureFormat {
+	if w.surface == nil {
+		return gputypes.TextureFormatUndefined
+	}
+	return w.surface.format
 }
 
 // Visible returns whether the window is currently visible and rendering.
@@ -588,26 +599,26 @@ func (a *App) openWindow(config Config, vsync bool) (*Window, error) {
 
 	// Create GPU surface for the new window on the render thread.
 	// GPU operations are thread-bound; surface creation must happen there.
-	var surface *wgpu.Surface
-	var surfaceErr error
-	a.renderLoop.RunOnRenderThreadVoid(func() {
-		displayHandle, windowHandle := platWindow.GetHandle()
-		surface, surfaceErr = a.renderer.instance.CreateSurface(displayHandle, windowHandle)
-	})
-	if surfaceErr != nil {
-		platWindow.Destroy()
-		return nil, fmt.Errorf("gogpu: create surface: %w", surfaceErr)
-	}
-
-	// Create RenderTarget for this window.
+	// Its format is the one the renderer's first surface took from what it
+	// offered.
 	ws := &RenderTarget{
 		renderer:    a.renderer,
 		platWindow:  platWindow,
-		surface:     surface,
-		format:      a.renderer.surfaceFormat,
 		vsync:       vsync,
 		transparent: config.Transparent,
-		state:       SurfaceReady,
+	}
+	var surfaceErr error
+	a.renderLoop.RunOnRenderThreadVoid(func() {
+		if surfaceErr = a.renderer.createSurface(ws); surfaceErr != nil {
+			return
+		}
+		if surfaceErr = a.renderer.takeSurfaceFormat(ws); surfaceErr != nil {
+			ws.surface.Release()
+		}
+	})
+	if surfaceErr != nil {
+		platWindow.Destroy()
+		return nil, surfaceErr
 	}
 
 	// Configure surface with initial dimensions on the render thread.

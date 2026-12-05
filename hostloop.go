@@ -167,6 +167,10 @@ func (loop *HostLoop) ReplaceDevice() error {
 // when the window already reports a size, and otherwise at the first
 // BeginFrame that finds one.
 //
+// Every surface takes the first surface's format, the first of BGRA8Unorm and
+// RGBA8Unorm it offered (Window.SurfaceFormat): a window whose surface does not
+// offer that format answers an error.
+//
 // It must be called after RequestDevice, on Start's thread. A window closed by the
 // user, or by Window.Close, is destroyed with its surface as App.NewWindow's
 // windows are.

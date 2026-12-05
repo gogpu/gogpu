@@ -686,8 +686,10 @@ GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="<NDK>/toolchains/llvm/prebuilt/<host
   finishing activity is its close. `Close` finishes the activity.
 - **Hosts** — `gogpu.CurrentAndroidActivity` answers the Java VM, the activity object, the asset manager, the internal
   data path and the API level, for JNI and the NDK.
-- **Not yet** — a surface that follows the native window as it comes and goes, a surface format Android offers (it
-  offers no BGRA8), touch and the back key: input events are finished unhandled, so the system keeps its own keys.
+- **Surface format** — RGBA8Unorm: Android offers no BGRA8. Every platform's first surface takes the first of
+  BGRA8Unorm and RGBA8Unorm it offers, and `Window.SurfaceFormat` answers it, for hosts that build pipelines for it.
+- **Not yet** — a surface that follows the native window as it comes and goes, touch and the back key: input events
+  are finished unhandled, so the system keeps its own keys.
 
 ---
 
