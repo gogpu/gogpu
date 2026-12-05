@@ -127,7 +127,7 @@ func (t *inputThread) report(event *C.AInputEvent) bool {
 // into t's buffer.
 func (t *inputThread) readMotion(event *C.AInputEvent) motionEvent {
 	t.pointers = t.pointers[:0]
-	for i := range C.size_t(C.AMotionEvent_getPointerCount(event)) {
+	for i := range C.AMotionEvent_getPointerCount(event) {
 		t.pointers = append(t.pointers, motionPointer{
 			id:         int32(C.AMotionEvent_getPointerId(event, i)),
 			toolType:   int32(C.AMotionEvent_getToolType(event, i)),

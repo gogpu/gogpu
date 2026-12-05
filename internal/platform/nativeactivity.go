@@ -128,7 +128,7 @@ type nativeActivity struct {
 
 	// primaryPointer is the ID of the pointer down first, while
 	// hasPrimaryPointer: from a motion's first down until that pointer lifts or
-	// the motion is cancelled.
+	// the motion is canceled.
 	primaryPointer    int32
 	hasPrimaryPointer bool
 

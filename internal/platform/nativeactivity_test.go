@@ -508,8 +508,10 @@ var pointerEventTypes = map[gpucontext.PointerEventType]EventType{
 // event of the window.
 func pointerEvents(t *testing.T, p *nativeActivityPlatform, window PlatformWindow) []gpucontext.PointerEvent {
 	t.Helper()
-	var pointers []gpucontext.PointerEvent
-	for _, event := range drain(p) {
+	events := drain(p)
+	pointers := make([]gpucontext.PointerEvent, 0, len(events))
+	for i := range events {
+		event := &events[i]
 		if event.WindowID != window.ID() {
 			t.Fatalf("event %+v names window %v, want %v", event, event.WindowID, window.ID())
 		}
@@ -579,8 +581,9 @@ func TestNativeActivityTwoFingersAreTwoPointersTheFirstPrimary(t *testing.T) {
 		{gpucontext.PointerMove, 1, false},
 		{gpucontext.PointerUp, 1, false},
 	}
-	var got []seen
-	for _, event := range pointerEvents(t, p, window) {
+	events := pointerEvents(t, p, window)
+	got := make([]seen, 0, len(events))
+	for _, event := range events {
 		got = append(got, seen{event.Type, event.PointerID, event.IsPrimary})
 	}
 	if !reflect.DeepEqual(got, want) {
