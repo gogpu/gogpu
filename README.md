@@ -691,9 +691,10 @@ GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="<NDK>/toolchains/llvm/prebuilt/<host
 - **Surface and lifecycle** — the window opens with no surface. `PumpEvents` makes it on the activity's native window
   and calls `OnSurfaceAvailable`; when Android takes the native window back, it releases the surface, once the device
   has finished with it, and calls `OnSurfaceDestroyed`, while Android waits, at most about 2 s, for that release.
-  `BeginFrame` answers `ok=false` meanwhile. `onStop` and `onStart` move `App.Lifecycle` to `AppSuspended` and back to
-  `AppRunning`, calling `OnSuspended` and `OnResumed`, and `onLowMemory` calls `OnMemoryWarning`. These events are
-  never dropped, however many others queue.
+  `BeginFrame` answers `ok=false` meanwhile. A `PumpEvents` between `BeginFrame` and `EndFrame` leaves the frame's
+  surface to `EndFrame`, which presents the frame first, so a host's work recorded into it can still be submitted.
+  `onStop` and `onStart` move `App.Lifecycle` to `AppSuspended` and back to `AppRunning`, calling `OnSuspended` and
+  `OnResumed`, and `onLowMemory` calls `OnMemoryWarning`. These events are never dropped, however many others queue.
 - **Input** — touch, a stylus and a mouse are pointer events, read on an input thread of gogpu's: each finger its own
   `PointerID`, the first down primary, positions and contact sizes in DIP, and a system gesture that takes the touch a
   `PointerCancel` for every finger down. Back is `KeyBrowserBack`, always handled, so the system never finishes the

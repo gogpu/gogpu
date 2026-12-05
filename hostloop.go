@@ -201,7 +201,9 @@ func (loop *HostLoop) NewWindow(config Config) (*Window, error) {
 // and moves App.Lifecycle as the activity stops and starts again, calling
 // OnSuspended and OnResumed, and calls OnMemoryWarning. Android waits for a
 // native window's destruction until PumpEvents has released the surface on it,
-// at most about 2 s, so a host pumps on every tick, suspended or not.
+// at most about 2 s, so a host pumps on every tick, suspended or not. A pump
+// between BeginFrame and EndFrame leaves that frame's surface for EndFrame to
+// release (see EndFrame).
 //
 // It never runs onUpdate or draws, and returns once the queue is empty. It
 // waits only while the user drags a move or resize (see HostLoop). A pump
@@ -338,6 +340,12 @@ func (loop *HostLoop) BeginFrame(window *Window) (*Context, bool, error) {
 // wgpu.ErrSurfaceLost, and the next BeginFrame reconfigures it. A device
 // loss gogpu recorded during the frame is answered as BeginFrame answers
 // it, joined with the present's own error.
+//
+// On Android, when a PumpEvents between BeginFrame and EndFrame saw the
+// window's native window go, the surface outlives that pump: EndFrame
+// presents the frame, then releases the surface, calls OnSurfaceDestroyed
+// and lets Android go on, as PumpEvents does outside a frame. So work the
+// host recorded into the frame's surface may be submitted until EndFrame.
 func (loop *HostLoop) EndFrame(context *Context) error {
 	a := loop.app
 	ws := context.surface
@@ -350,6 +358,10 @@ func (loop *HostLoop) EndFrame(context *Context) error {
 	a.renderer.pollSubmissions()
 	popFramePool(loop.framePool)
 	loop.framePool = 0
+	if window := a.pendingSurfaceReleaseWindow; window != 0 {
+		a.pendingSurfaceReleaseWindow = 0
+		a.destroyWindowSurfaceFromEvent(window)
+	}
 	if loss := a.renderer.loss.deviceErr.Load(); loss != nil {
 		return errors.Join(*loss, err)
 	}

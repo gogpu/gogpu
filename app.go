@@ -52,6 +52,10 @@ type App struct {
 	renderer          *Renderer
 	primaryPlatformID platform.WindowID
 
+	// pendingSurfaceReleaseWindow names the window whose surface release
+	// HostLoop.EndFrame owes (see destroyWindowSurfaceFromEvent), zero for none.
+	pendingSurfaceReleaseWindow platform.WindowID
+
 	// Multi-thread rendering
 	renderLoop appRenderLoop
 
@@ -2252,13 +2256,24 @@ func (a *App) initWindowSurfaceFromEvent(id platform.WindowID) {
 // destroyWindowSurfaceFromEvent releases the surface of the window an
 // EventSurfaceDestroyed names, once the device has finished its work, calls
 // OnSurfaceDestroyed, and acknowledges the release to the platform, which
-// waits for it, whether the window had a surface or not.
+// waits for it, whether the window had a surface or not. While a HostLoop
+// frame draws on that surface, between its BeginFrame and EndFrame, it does
+// none of this, and leaves it to EndFrame: the frame's work, which the host
+// may submit after this pump, keeps a surface to draw on.
 func (a *App) destroyWindowSurfaceFromEvent(id platform.WindowID) {
 	if w := a.windowManager.getByPlatformID(id); w != nil && w.surface != nil && w.surface.surface != nil {
+		inFrame := false
 		a.renderLoop.RunOnRenderThreadVoid(func() {
+			if inFrame = a.renderer.currentSurface == w.surface; inFrame {
+				return
+			}
 			a.renderer.WaitForGPU()
 			w.surface.destroy()
 		})
+		if inFrame {
+			a.pendingSurfaceReleaseWindow = id
+			return
+		}
 		if a.onSurfaceDestroyed != nil {
 			a.onSurfaceDestroyed()
 		}

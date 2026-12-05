@@ -7,6 +7,7 @@ import (
 	"github.com/gogpu/gogpu/gpu/types"
 	"github.com/gogpu/gogpu/internal/platform"
 	"github.com/gogpu/gputypes"
+	"github.com/gogpu/wgpu"
 )
 
 // surfaceEventManager is a queuedEventManager whose windows' surfaces come and
@@ -124,6 +125,69 @@ func TestHostLoop_ADestroyedSurfaceIsReleasedThenAcknowledgedAndComesBack(t *tes
 	if tally.surfaceAvailable != 2 {
 		t.Errorf("OnSurfaceAvailable called %d times, want 2", tally.surfaceAvailable)
 	}
+	drawFilledFrame(t, loop, window, 0, 255, 0)
+}
+
+func TestHostLoop_ASurfaceDestroyedDuringAFrameIsReleasedAtItsEnd(t *testing.T) {
+	_, loop, manager, tally := startHostLoopOverSurfaceEvents(t, &mockWindow{windowID: 1, width: 4, height: 2})
+	defer loop.Stop()
+	window, err := loop.NewWindow(DefaultConfig())
+	if err != nil {
+		t.Fatalf("NewWindow: %v", err)
+	}
+	window.Show()
+	manager.pumpEvents(loop, platform.Event{Type: platform.EventSurfaceCreated, WindowID: 1})
+	device := loop.app.renderer.device
+	context, ok, err := loop.BeginFrame(window)
+	if !ok {
+		t.Fatalf("BeginFrame: got ok=false, error %v", err)
+	}
+	encoder, err := device.CreateCommandEncoder(nil)
+	if err != nil {
+		t.Fatalf("CreateCommandEncoder: %v", err)
+	}
+	pass, err := encoder.BeginRenderPass(&wgpu.RenderPassDescriptor{
+		ColorAttachments: []wgpu.RenderPassColorAttachment{{
+			View:       context.SurfaceView(),
+			LoadOp:     gputypes.LoadOpClear,
+			StoreOp:    gputypes.StoreOpStore,
+			ClearValue: gputypes.Color{R: 1, A: 1},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("BeginRenderPass: %v", err)
+	}
+	if err := pass.End(); err != nil {
+		t.Fatalf("End: %v", err)
+	}
+	commands, err := encoder.Finish()
+	if err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+
+	manager.pumpEvents(loop, platform.Event{Type: platform.EventSurfaceDestroyed, WindowID: 1})
+
+	if window.surface.surface == nil || tally.surfaceDestroyed != 0 || len(manager.acknowledged) != 0 {
+		t.Errorf("during the frame: surface released %v, OnSurfaceDestroyed called %d times, acknowledged %v; want false, 0, []",
+			window.surface.surface == nil, tally.surfaceDestroyed, manager.acknowledged)
+	}
+	if _, err := device.Queue().Submit(commands); err != nil {
+		t.Errorf("Submit of the frame's work into its surface: %v", err)
+	}
+	if err := loop.EndFrame(context); err != nil {
+		t.Errorf("EndFrame: %v", err)
+	}
+
+	if window.surface.surface != nil || tally.surfaceDestroyed != 1 || !slices.Equal(manager.acknowledged, []platform.WindowID{1}) {
+		t.Errorf("after EndFrame: surface released %v, OnSurfaceDestroyed called %d times, acknowledged %v; want true, 1, [1]",
+			window.surface.surface == nil, tally.surfaceDestroyed, manager.acknowledged)
+	}
+	if _, ok, err := loop.BeginFrame(window); ok || err != nil {
+		t.Fatalf("BeginFrame with the surface released = ok %v, error %v; want false, nil", ok, err)
+	}
+
+	manager.pumpEvents(loop, platform.Event{Type: platform.EventSurfaceCreated, WindowID: 1})
+
 	drawFilledFrame(t, loop, window, 0, 255, 0)
 }
 
