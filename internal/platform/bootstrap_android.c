@@ -3,6 +3,8 @@
 // callbacks and, the first time in the process, starts the program's main.main
 // on a goroutine of its own (gogpuStartProgram). Every callback runs on the Java
 // main thread and only tells the Go side, bootstrap_android.go, what changed.
+// So do the natives of org.gogpu.GoGPUActivity, android/GoGPUActivity.java,
+// which tell of its hidden text field.
 
 #include <dlfcn.h>
 #include <jni.h>
@@ -50,6 +52,85 @@ static int32_t isFinishing(ANativeActivity* activity) {
 		return 1;
 	}
 	return finishing == JNI_TRUE;
+}
+
+// textChanged is GoGPUActivity.textChanged: its hidden text field went from
+// was to now, both UTF-8.
+static void textChanged(JNIEnv* env, jclass class, jbyteArray was, jbyteArray now) {
+	jbyte* wasBytes = (*env)->GetByteArrayElements(env, was, NULL);
+	jbyte* nowBytes = (*env)->GetByteArrayElements(env, now, NULL);
+	gogpuTextChanged((char*)wasBytes, (*env)->GetArrayLength(env, was), (char*)nowBytes, (*env)->GetArrayLength(env, now));
+	(*env)->ReleaseByteArrayElements(env, was, wasBytes, JNI_ABORT);
+	(*env)->ReleaseByteArrayElements(env, now, nowBytes, JNI_ABORT);
+}
+
+// textKeyPressed is GoGPUActivity.keyPressed: a key its hidden text field
+// does not edit itself.
+static void textKeyPressed(JNIEnv* env, jclass class, jint keyCode) {
+	gogpuTextKeyPressed(keyCode);
+}
+
+// registerTextFieldNatives registers GoGPUActivity's natives, when the APK
+// holds the class. FindClass would look through the class loader of its
+// caller, NativeActivity's, which is the system's: the class is loaded through
+// the activity's own.
+static void registerTextFieldNatives(ANativeActivity* activity) {
+	static const JNINativeMethod natives[] = {
+		{"textChanged", "([B[B)V", (void*)textChanged},
+		{"keyPressed", "(I)V", (void*)textKeyPressed},
+	};
+	JNIEnv* env = activity->env;
+	jclass activityClass = (*env)->GetObjectClass(env, activity->clazz);
+	jmethodID getClassLoader = (*env)->GetMethodID(env, activityClass, "getClassLoader", "()Ljava/lang/ClassLoader;");
+	jobject loader = (*env)->CallObjectMethod(env, activity->clazz, getClassLoader);
+	jclass loaderClass = (*env)->GetObjectClass(env, loader);
+	jmethodID loadClass = (*env)->GetMethodID(env, loaderClass, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;");
+	jstring name = (*env)->NewStringUTF(env, "org.gogpu.GoGPUActivity");
+	jclass textFieldClass = (*env)->CallObjectMethod(env, loader, loadClass, name);
+	if ((*env)->ExceptionCheck(env)) {
+		(*env)->ExceptionClear(env); // a plain NativeActivity's APK, with no GoGPUActivity
+	} else {
+		(*env)->RegisterNatives(env, textFieldClass, natives, sizeof(natives) / sizeof(natives[0]));
+		(*env)->DeleteLocalRef(env, textFieldClass);
+	}
+	(*env)->DeleteLocalRef(env, name);
+	(*env)->DeleteLocalRef(env, loaderClass);
+	(*env)->DeleteLocalRef(env, loader);
+	(*env)->DeleteLocalRef(env, activityClass);
+}
+
+// gogpuSetKeyboardVisible calls the activity object's showKeyboard or
+// hideKeyboard, GoGPUActivity's, from any thread, attaching it to the Java VM
+// for the call if it is not, and answers 0 when the activity has none.
+int32_t gogpuSetKeyboardVisible(uintptr_t javaVM, uintptr_t object, int32_t visible) {
+	JavaVM* vm = (JavaVM*)javaVM;
+	JNIEnv* env;
+	int attached = 0;
+	switch ((*vm)->GetEnv(vm, (void**)&env, JNI_VERSION_1_6)) {
+	case JNI_OK:
+		break;
+	case JNI_EDETACHED:
+		if ((*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) {
+			return 0;
+		}
+		attached = 1;
+		break;
+	default:
+		return 0;
+	}
+	jclass class = (*env)->GetObjectClass(env, (jobject)object);
+	jmethodID method = (*env)->GetMethodID(env, class, visible ? "showKeyboard" : "hideKeyboard", "()V");
+	(*env)->DeleteLocalRef(env, class);
+	int32_t called = 0;
+	if (method != NULL) {
+		(*env)->CallVoidMethod(env, (jobject)object, method);
+		called = !(*env)->ExceptionCheck(env);
+	}
+	(*env)->ExceptionClear(env);
+	if (attached) {
+		(*vm)->DetachCurrentThread(vm);
+	}
+	return called;
 }
 
 static void onStart(ANativeActivity* activity) {
@@ -151,6 +232,8 @@ JNIEXPORT void ANativeActivity_onCreate(ANativeActivity* activity, void* savedSt
 	callbacks->onContentRectChanged = onContentRectChanged;
 	callbacks->onConfigurationChanged = onConfigurationChanged;
 	callbacks->onLowMemory = onLowMemory;
+
+	registerTextFieldNatives(activity);
 
 	int32_t density;
 	int32_t nightMode;

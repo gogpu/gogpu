@@ -699,6 +699,26 @@ GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="<NDK>/toolchains/llvm/prebuilt/<host
   `PointerID`, the first down primary, positions and contact sizes in DIP, and a system gesture that takes the touch a
   `PointerCancel` for every finger down. Back is `KeyBrowserBack`, always handled, so the system never finishes the
   activity on its own: the app decides what back means. Every other key is the system's, the volume keys among them.
+- **Typed text** — `Window.ShowOnScreenKeyboard` and `HideOnScreenKeyboard` show and hide the keyboard. They need the
+  activity to be `org.gogpu.GoGPUActivity`: a `NativeActivity` with a hidden text field, without suggestions, that the
+  keyboard types into. Under a plain `NativeActivity`, `ShowOnScreenKeyboard` answers false. Each change to the field
+  reaches the window as if typed at the end of the app's own field: new text through `SetOnTextInput`, a rune at a
+  time, and deletions as `KeyBackspace` presses. So a word being composed arrives as it is typed, a correction as
+  backspaces and the new text, a backspace in the empty field as one press, and the keyboard's action key as
+  `KeyEnter`. Back while the keyboard shows closes it, and the app gets no back.
+
+  To use it, compile [`android/GoGPUActivity.java`](android/GoGPUActivity.java) with `javac` and `d8`, put the
+  `classes.dex` at the root of the APK, and name the class in the manifest's `<activity android:name>`, in place of
+  `android.app.NativeActivity`, with no `android:hasCode="false"` on `<application>`:
+
+  ```bash
+  GOGPU=$(go list -m -f '{{.Dir}}' github.com/gogpu/gogpu)
+  ANDROID_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
+  javac --release 11 -classpath "$ANDROID_JAR" -d build/classes "$GOGPU/android/GoGPUActivity.java"
+  "$ANDROID_HOME/build-tools/<version>/d8" --min-api 29 --lib "$ANDROID_JAR" --output build build/classes/org/gogpu/*.class
+  ```
+
+  A subclass of `GoGPUActivity`, named in the manifest in its place, keeps the keyboard.
 
 ---
 

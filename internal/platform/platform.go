@@ -549,6 +549,14 @@ type SurfaceAcknowledger interface {
 	AcknowledgeSurfaceDestroyed(window WindowID)
 }
 
+// OnScreenKeyboard is an optional interface for platform windows that can
+// show a keyboard on the screen, as Android's do: Window.ShowOnScreenKeyboard
+// says what arrives from it. Both may be called from any goroutine.
+type OnScreenKeyboard interface {
+	ShowOnScreenKeyboard() bool
+	HideOnScreenKeyboard()
+}
+
 // PlatScaleProvider is an optional interface for platforms that can report the
 // primary display DPI scale factor before a window is created. Callers use a
 // type assertion: if sp, ok := manager.(PlatScaleProvider); ok { ... }

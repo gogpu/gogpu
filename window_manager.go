@@ -268,6 +268,28 @@ func (w *Window) SetCursorPosition(x, y float64) error {
 	return w.platWindow.SetCursorPosition(x, y)
 }
 
+// ShowOnScreenKeyboard shows a keyboard on the screen, for a user with no
+// physical one, and answers whether the window has one to show: on Android, an
+// activity of org.gogpu.GoGPUActivity, and on no other platform. What is typed
+// on it arrives as this window's text input, a rune at a time, and its deletions
+// as KeyBackspace presses, as if the text were typed at the end of a field with
+// its caret there: a word the keyboard composes arrives as it is typed, and a
+// correction as backspaces and the new text. The keyboard's action key is a
+// KeyEnter press.
+func (w *Window) ShowOnScreenKeyboard() bool {
+	if keyboard, ok := w.platWindow.(platform.OnScreenKeyboard); ok {
+		return keyboard.ShowOnScreenKeyboard()
+	}
+	return false
+}
+
+// HideOnScreenKeyboard hides the keyboard ShowOnScreenKeyboard showed.
+func (w *Window) HideOnScreenKeyboard() {
+	if keyboard, ok := w.platWindow.(platform.OnScreenKeyboard); ok {
+		keyboard.HideOnScreenKeyboard()
+	}
+}
+
 // ScaleFactor returns the DPI scale factor of the screen the window is on:
 // 1.0 is standard, 2.0 Retina/HiDPI. It is 1.0 when the window has no
 // platform window.

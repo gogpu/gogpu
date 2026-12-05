@@ -716,3 +716,112 @@ func TestNativeActivityOtherKeysAreTheSystems(t *testing.T) {
 		t.Fatalf("volume up queued %+v, want nothing", events)
 	}
 }
+
+// press answers the events of key's press: its down and up.
+func press(window WindowID, key gpucontext.Key) []Event {
+	return []Event{{Type: EventKeyDown, Key: key, WindowID: window}, {Type: EventKeyUp, Key: key, WindowID: window}}
+}
+
+// typed answers the events a change of the hidden text field queues: a
+// backspace press per rune deleted, then a char per rune inserted.
+func typed(window WindowID, backspaces int, inserted string) []Event {
+	var events []Event
+	for range backspaces {
+		events = append(events, press(window, gpucontext.KeyBackspace)...)
+	}
+	for _, char := range inserted {
+		events = append(events, Event{Type: EventChar, Char: char, WindowID: window})
+	}
+	return events
+}
+
+func TestNativeActivityTextChangeIsBackspacesAndTheTextInserted(t *testing.T) {
+	tests := []struct {
+		name       string
+		was, now   string
+		backspaces int
+		inserted   string
+	}{
+		{"typed", "", "a", 0, "a"},
+		{"appended", "ab", "abc", 0, "c"},
+		{"deleted", "abc", "ab", 1, ""},
+		{"composed in Cyrillic", "при", "привет", 0, "вет"},
+		{"deleted in Cyrillic", "привет", "прив", 2, ""},
+		{"autocorrected", "teh", "the ", 2, "he "},
+		{"inserted before the end", "ac", "abc", 1, "bc"},
+		{"emptied", "hi", "", 2, ""},
+		{"an emoji", "", "a😀", 0, "a😀"},
+		{"unchanged", "same", "same", 0, ""},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			a, _ := newBoundActivity()
+			p, window := openTestPlatform(t, a)
+			drain(p)
+
+			a.reportTextChange(test.was, test.now)
+			want := typed(window.ID(), test.backspaces, test.inserted)
+			if got := drain(p); !reflect.DeepEqual(got, want) {
+				t.Fatalf("%q to %q queued %+v, want %+v", test.was, test.now, got, want)
+			}
+		})
+	}
+}
+
+func TestNativeActivityTextFieldKeysAreBackspaceAndEnter(t *testing.T) {
+	a, _ := newBoundActivity()
+	p, window := openTestPlatform(t, a)
+	drain(p)
+
+	const keyCodeA = 29 // AKEYCODE_A
+	a.reportTextKey(keyCodeDel)
+	a.reportTextKey(keyCodeEnter)
+	a.reportTextKey(keyCodeA)
+	want := append(press(window.ID(), gpucontext.KeyBackspace), press(window.ID(), gpucontext.KeyEnter)...)
+	if got := drain(p); !reflect.DeepEqual(got, want) {
+		t.Fatalf("del, enter and A = %+v, want %+v", got, want)
+	}
+}
+
+// keyboardCall is a call of nativeActivity.setKeyboardVisible.
+type keyboardCall struct {
+	activity AndroidActivity
+	visible  bool
+}
+
+func TestNativeActivityWindowShowsAndHidesTheOnScreenKeyboard(t *testing.T) {
+	a, _ := newBoundActivity()
+	var calls []keyboardCall
+	hasKeyboard := true
+	a.setKeyboardVisible = func(activity AndroidActivity, visible bool) bool {
+		calls = append(calls, keyboardCall{activity, visible})
+		return hasKeyboard
+	}
+	_, window := openTestPlatform(t, a)
+	keyboard, ok := window.(OnScreenKeyboard)
+	if !ok {
+		t.Fatal("the window is no OnScreenKeyboard")
+	}
+
+	if !keyboard.ShowOnScreenKeyboard() {
+		t.Error("ShowOnScreenKeyboard = false with a GoGPUActivity bound, want true")
+	}
+	keyboard.HideOnScreenKeyboard()
+	hasKeyboard = false
+	if keyboard.ShowOnScreenKeyboard() {
+		t.Error("ShowOnScreenKeyboard = true with no showKeyboard on the activity, want false")
+	}
+	want := []keyboardCall{{testActivity, true}, {testActivity, false}, {testActivity, true}}
+	if !reflect.DeepEqual(calls, want) {
+		t.Fatalf("calls %+v, want %+v", calls, want)
+	}
+
+	a.unbind(false)
+	if keyboard.ShowOnScreenKeyboard() {
+		t.Error("ShowOnScreenKeyboard = true with no activity bound, want false")
+	}
+	keyboard.HideOnScreenKeyboard()
+	if len(calls) != len(want) {
+		t.Fatalf("calls with no activity bound: %+v", calls[len(want):])
+	}
+}

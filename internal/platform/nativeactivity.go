@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gogpu/gogpu/internal/platform/eventqueue"
 	"github.com/gogpu/gpucontext"
@@ -39,9 +40,11 @@ const (
 	toolTypeMouse  = 3 // AMOTION_EVENT_TOOL_TYPE_MOUSE
 	toolTypeEraser = 4 // AMOTION_EVENT_TOOL_TYPE_ERASER
 
-	keyActionDown = 0 // AKEY_EVENT_ACTION_DOWN
-	keyActionUp   = 1 // AKEY_EVENT_ACTION_UP
-	keyCodeBack   = 4 // AKEYCODE_BACK
+	keyActionDown = 0  // AKEY_EVENT_ACTION_DOWN
+	keyActionUp   = 1  // AKEY_EVENT_ACTION_UP
+	keyCodeBack   = 4  // AKEYCODE_BACK
+	keyCodeEnter  = 66 // AKEYCODE_ENTER
+	keyCodeDel    = 67 // AKEYCODE_DEL, backspace
 )
 
 // errNoActivity is Init's answer in a program no NativeActivity started.
@@ -158,6 +161,11 @@ type nativeActivity struct {
 	// finish is ANativeActivity_finish, which may be called from any thread.
 	// It is called with mu held, so the activity is not destroyed meanwhile.
 	finish func(activityHandle uintptr)
+
+	// setKeyboardVisible calls the activity's showKeyboard or hideKeyboard,
+	// GoGPUActivity's, and answers false when it has none. It may be called
+	// from any thread, and is called with mu held, as finish is.
+	setKeyboardVisible func(activity AndroidActivity, visible bool) bool
 }
 
 // bind records the activity an ANativeActivity_onCreate passed, with the
@@ -321,6 +329,53 @@ func (a *nativeActivity) reportKey(action, keyCode int32) (handled bool) {
 		a.enqueue(Event{Type: EventKeyUp, Key: gpucontext.KeyBrowserBack})
 	}
 	return true
+}
+
+// reportTextChange queues a change of GoGPUActivity's hidden text field, from
+// was to now: a backspace press for every rune of was after the two strings'
+// common prefix, then an EventChar for every rune of now after it.
+func (a *nativeActivity) reportTextChange(was, now string) {
+	common := 0
+	for common < len(was) && common < len(now) {
+		wasRune, size := utf8.DecodeRuneInString(was[common:])
+		if nowRune, _ := utf8.DecodeRuneInString(now[common:]); nowRune != wasRune {
+			break
+		}
+		common += size
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for range utf8.RuneCountInString(was[common:]) {
+		a.enqueueKeyPress(gpucontext.KeyBackspace)
+	}
+	for _, char := range now[common:] {
+		a.enqueue(Event{Type: EventChar, Char: char})
+	}
+}
+
+// reportTextKey queues a key GoGPUActivity's hidden text field does not edit
+// itself as its press: del in an empty field as a backspace, and the
+// keyboard's action as enter. Any other key queues nothing.
+func (a *nativeActivity) reportTextKey(keyCode int32) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	switch keyCode {
+	case keyCodeDel:
+		a.enqueueKeyPress(gpucontext.KeyBackspace)
+	case keyCodeEnter:
+		a.enqueueKeyPress(gpucontext.KeyEnter)
+	}
+}
+
+// showKeyboard shows or hides the on-screen keyboard of the bound activity,
+// and answers whether it has one: a GoGPUActivity, with its hidden text field.
+func (a *nativeActivity) showKeyboard(visible bool) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.activityHandle == 0 || a.setKeyboardVisible == nil {
+		return false
+	}
+	return a.setKeyboardVisible(a.activity, visible)
 }
 
 // unbind forgets the activity being destroyed. A finishing activity's
@@ -553,6 +608,12 @@ func (a *nativeActivity) enqueue(event Event) {
 	event.WindowID = a.window.id
 	a.events.Push(event)
 	a.wakeUp()
+}
+
+// enqueueKeyPress queues key's down and up.
+func (a *nativeActivity) enqueueKeyPress(key gpucontext.Key) {
+	a.enqueue(Event{Type: EventKeyDown, Key: key})
+	a.enqueue(Event{Type: EventKeyUp, Key: key})
 }
 
 // enqueueLifecycle queues event where it is never dropped, whether the window

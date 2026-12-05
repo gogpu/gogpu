@@ -6,6 +6,7 @@ package platform
 #include <stdint.h>
 
 void gogpuFinishActivity(uintptr_t activity);
+int32_t gogpuSetKeyboardVisible(uintptr_t javaVM, uintptr_t object, int32_t visible);
 */
 import "C" //nolint:gocritic // cgo imports unsafe for itself: dupImport false positive
 
@@ -20,6 +21,13 @@ import (
 
 func init() {
 	processActivity.finish = func(activityHandle uintptr) { C.gogpuFinishActivity(C.uintptr_t(activityHandle)) }
+	processActivity.setKeyboardVisible = func(activity AndroidActivity, visible bool) bool {
+		show := C.int32_t(0)
+		if visible {
+			show = 1
+		}
+		return C.gogpuSetKeyboardVisible(C.uintptr_t(activity.JavaVM), C.uintptr_t(activity.JavaObject), show) != 0
+	}
 }
 
 //export gogpuActivityCreated
@@ -85,6 +93,16 @@ func gogpuLowMemory() {
 //export gogpuWindowFocusChanged
 func gogpuWindowFocusChanged(focused C.int32_t) {
 	processActivity.changeFocus(focused != 0)
+}
+
+//export gogpuTextChanged
+func gogpuTextChanged(was *C.char, wasLength C.int32_t, now *C.char, nowLength C.int32_t) {
+	processActivity.reportTextChange(C.GoStringN(was, C.int(wasLength)), C.GoStringN(now, C.int(nowLength)))
+}
+
+//export gogpuTextKeyPressed
+func gogpuTextKeyPressed(keyCode C.int32_t) {
+	processActivity.reportTextKey(int32(keyCode))
 }
 
 // gogpuStartProgram runs the program's main.main, at mainPC, on a goroutine

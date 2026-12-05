@@ -145,6 +145,14 @@ func (w *nativeActivityWindow) StartDrag(_ []string, done func(DragResult)) {
 	}
 }
 
+// ShowOnScreenKeyboard focuses GoGPUActivity's hidden text field, emptied, and
+// shows the keyboard, which types into it. It answers false when the activity
+// is no GoGPUActivity, or none is bound.
+func (w *nativeActivityWindow) ShowOnScreenKeyboard() bool { return w.activity.showKeyboard(true) }
+
+// HideOnScreenKeyboard hides the keyboard and unfocuses the hidden text field.
+func (w *nativeActivityWindow) HideOnScreenKeyboard() { w.activity.showKeyboard(false) }
+
 // Destroy forgets the window, so no more events are queued for it. The native
 // window stays the activity's, which releases it when Android takes it back.
 func (w *nativeActivityWindow) Destroy() { w.activity.forgetWindow() }
