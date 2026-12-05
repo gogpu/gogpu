@@ -11,7 +11,7 @@ Three backends via build tags — same API, same code:
 - **Rust FFI** (`-tags rust`) — battle-tested wgpu-native drivers via go-webgpu
 - **Browser WASM** (`GOOS=js GOARCH=wasm`) — runs in browser via WebGPU API
 
-Planned: Android (ANativeWindow) and iOS (CAMetalLayer) platform support.
+In progress: Android (NativeActivity, Vulkan, built with cgo). Planned: iOS (CAMetalLayer).
 
 ## Ecosystem Map
 
@@ -147,7 +147,7 @@ GOGPU_GRAPHICS_API=software ./myapp   # CPU software renderer
 ## Key Conventions
 
 - **Go 1.25+** required
-- **Zero CGO** — no C compiler needed, pure `go build`
+- **Zero CGO** — no C compiler needed, pure `go build`, on every platform but Android, whose NativeActivity bootstrap is cgo
 - **Config builder pattern**: `gogpu.DefaultConfig().WithTitle("...").WithSize(800, 600)`
 - **GPU backend selection**: build tags (`-tags rust` for Rust FFI, `GOOS=js GOARCH=wasm` for browser) or env var
 - **Error handling**: always check errors, never `_ = err`
@@ -162,6 +162,7 @@ GOGPU_GRAPHICS_API=software ./myapp   # CPU software renderer
 | Linux (X11) | Vulkan, GLES, Software |
 | Linux (Wayland) | Vulkan, GLES, Software |
 | Browser/WASM | WebGPU |
+| Android (in progress) | Vulkan |
 
 ## Examples
 

@@ -1,6 +1,7 @@
 package gogpu
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -368,6 +369,27 @@ func TestApp_SetCursorMode_CursorMode(t *testing.T) {
 	_ = app.CursorMode()
 }
 
+func TestApp_SetCursorPosition(t *testing.T) {
+	app := &App{}
+	if err := app.SetCursorPosition(1, 2); !errors.Is(err, ErrNotInitialized) {
+		t.Errorf("SetCursorPosition without a window = %v, want ErrNotInitialized", err)
+	}
+
+	window := &mockWindow{}
+	app.platWindow = window
+	if err := app.SetCursorPosition(12.5, 34); err != nil {
+		t.Fatalf("SetCursorPosition = %v", err)
+	}
+	if window.positionX != 12.5 || window.positionY != 34 {
+		t.Errorf("window cursor set to (%v, %v), want (12.5, 34)", window.positionX, window.positionY)
+	}
+
+	window.positionErr = platform.ErrCursorPositionUnsupported
+	if err := app.SetCursorPosition(1, 2); !errors.Is(err, ErrCursorPositionUnsupported) {
+		t.Errorf("SetCursorPosition where unsupported = %v, want ErrCursorPositionUnsupported", err)
+	}
+}
+
 // =============================================================================
 // SetFullscreen / IsFullscreen / ToggleFullscreen
 // =============================================================================
@@ -393,6 +415,29 @@ func TestApp_Fullscreen_WithPlatWindow(t *testing.T) {
 	app.ToggleFullscreen()
 	if app.IsFullscreen() {
 		t.Error("ToggleFullscreen should flip fullscreen state to false")
+	}
+}
+
+// =============================================================================
+// MonitorSize
+// =============================================================================
+
+func TestApp_MonitorSize_NilPlatWindow(t *testing.T) {
+	app := &App{}
+	if w, h, ok := app.MonitorSize(); ok || w != 0 || h != 0 {
+		t.Errorf("MonitorSize() = %d, %d, %v; want 0, 0, false with nil platWindow", w, h, ok)
+	}
+}
+
+func TestApp_MonitorSize_WithPlatWindow(t *testing.T) {
+	app := &App{platWindow: &mockWindow{monitor: platform.MonitorMetrics{Width: 2560, Height: 1440, Scale: 1}}}
+	if w, h, ok := app.MonitorSize(); !ok || w != 2560 || h != 1440 {
+		t.Errorf("MonitorSize() = %d, %d, %v; want 2560, 1440, true", w, h, ok)
+	}
+
+	app.platWindow = &mockWindow{}
+	if _, _, ok := app.MonitorSize(); ok {
+		t.Error("MonitorSize() should report ok=false when the platform cannot tell")
 	}
 }
 

@@ -5,11 +5,14 @@ package platform
 import (
 	"fmt"
 	"log/slog"
+	"math"
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf16"
 	"unsafe"
 
+	"github.com/gogpu/gogpu/internal/platform/cursorposition"
 	"github.com/gogpu/gogpu/internal/platform/eventqueue"
 	"github.com/gogpu/gpucontext"
 	"golang.org/x/sys/windows"
@@ -221,6 +224,8 @@ const (
 
 	// DPI change messages
 	wmDpiChanged       = 0x02E0 // WM_DPICHANGED
+	wmDisplayChange    = 0x007E // WM_DISPLAYCHANGE
+	wmWindowPosChanged = 0x0047 // WM_WINDOWPOSCHANGED
 	wmGetDpiScaledSize = 0x02E4 // WM_GETDPISCALEDSIZE (Windows 10 1703+)
 
 	// MonitorFromPoint flags
@@ -265,6 +270,13 @@ const (
 	// window thread applies the native IMM32 state (the IMM32 API is bound to
 	// the thread that owns the window).
 	wmIMEApply = 0x0402 // WM_USER + 2
+
+	// Keyboard layouts
+	wmInputLangChange = 0x0051 // WM_INPUTLANGCHANGE: lParam is the new layout
+	mapvkVscToVkEx    = 3      // MAPVK_VSC_TO_VK_EX
+	// toUnicodeKeepKeyboardState has ToUnicodeEx leave the keyboard state,
+	// a pending dead key included, as it is (Windows 10 1607 and later).
+	toUnicodeKeepKeyboardState = 1 << 2
 
 	// WaitEvents / WakeUp constants
 	wmWakeUp       = 0x0401     // WM_USER + 1 (custom wakeup message)
@@ -326,6 +338,9 @@ var (
 	procGetSystemMetrics   = user32.NewProc("GetSystemMetrics")
 	procMonitorFromWindow  = user32.NewProc("MonitorFromWindow")
 	procGetMonitorInfoW    = user32.NewProc("GetMonitorInfoW")
+	procGetKeyboardLayout  = user32.NewProc("GetKeyboardLayout")
+	procMapVirtualKeyExW   = user32.NewProc("MapVirtualKeyExW")
+	procToUnicodeEx        = user32.NewProc("ToUnicodeEx")
 
 	// DWM (Desktop Window Manager) for frameless window shadow
 	dwmapi                        = windows.NewLazyDLL("dwmapi.dll")
@@ -535,6 +550,14 @@ type monitorInfo struct {
 	dwFlags   uint32
 }
 
+// windowPos is the Win32 WINDOWPOS structure WM_WINDOWPOSCHANGED points to.
+type windowPos struct {
+	hwnd            uintptr
+	hwndInsertAfter uintptr
+	x, y, cx, cy    int32
+	flags           uint32
+}
+
 // win32Size is the Win32 SIZE structure used by WM_GETDPISCALEDSIZE.
 type win32Size struct {
 	cx, cy int32
@@ -573,6 +596,11 @@ type win32Window struct {
 	inSizeMove  bool         // True during modal resize/move loop
 	sizeMu      sync.RWMutex // Protects width, height, inSizeMove for thread-safe access
 
+	// monitor is what the window last reported with EventMonitorChanged, and
+	// monitorHandle the HMONITOR it was read from, touched by wndProc alone.
+	monitor       monitorReport
+	monitorHandle uintptr
+
 	// Mouse state tracking
 	mouseX        float64
 	mouseY        float64
@@ -590,6 +618,11 @@ type win32Window struct {
 	savedPlacement windowPlacement
 	savedStyle     uint32
 
+	// fullscreenOnShow holds Config.Fullscreen until the first Show: DX12
+	// refuses a swap chain for a window made fullscreen while hidden, so a
+	// window opened fullscreen enters fullscreen once it is shown.
+	fullscreenOnShow bool
+
 	highSurrogate      uint16 // UTF-16 high surrogate for emoji/CJK supplementary chars
 	modalFrameCallback func() // Called on WM_TIMER during modal drag/resize
 	callbackMu         sync.RWMutex
@@ -598,12 +631,26 @@ type win32Window struct {
 	startTime time.Time
 
 	// Cursor mode state (0=normal, 1=locked, 2=confined)
-	cursorMode    int
+	cursorMode    int   // the mode requested
 	savedCursorX  int32 // saved cursor position before locking
 	savedCursorY  int32
 	cursorCenterX int32 // window center in screen coords (for warp-back)
 	cursorCenterY int32
 	cursorHidden  bool // tracks ShowCursor balance
+	// cursorModeInForce is the mode applied: the requested one while the
+	// window is active, Normal otherwise.
+	cursorModeInForce int
+	// active is whether the window is the active window, as the last
+	// WM_ACTIVATE said.
+	active bool
+
+	// cursor is the cursor WM_SETCURSOR shows over the client area: the
+	// shape SetCursor set, 0 when it hid the cursor.
+	cursor uintptr
+
+	// pendingPositions are the SetCursorPosition moves, in client pixels,
+	// whose WM_MOUSEMOVE has not arrived yet.
+	pendingPositions cursorposition.Pending
 
 	// Window size constraints in logical pixels (0 = unconstrained)
 	minWidth  int
@@ -637,7 +684,11 @@ type win32Window struct {
 // Holds process-level state and a registry of windows keyed by HWND.
 type windowsPlatform struct {
 	hinstance windows.Handle
-	cursor    uintptr // Default arrow cursor for WM_SETCURSOR
+
+	// polledMessage is the MSG PeekMessage fills. It lives here, not on the
+	// stack, so passing its address to the API does not move it to the heap
+	// on every poll.
+	polledMessage msg
 
 	// Window registry keyed by HWND for WndProc routing.
 	windowMu sync.RWMutex
@@ -651,6 +702,10 @@ type windowsPlatform struct {
 	// Qt6/GTK4/SDL3/winit all use this pattern.
 	// Ring buffer (ADR-031): fixed capacity, zero allocs, drops oldest on overflow.
 	events *eventqueue.Queue[Event]
+
+	// keyboardLayout is the layout KeyLabel reads: the thread's at Init, then
+	// each one WM_INPUTLANGCHANGE reports.
+	keyboardLayout uintptr
 
 	// Menu state — implementation in menu_windows.go.
 	// menuMu guards pendingMenu; applyMenu reads on the OS message thread.
@@ -721,9 +776,7 @@ func (p *windowsPlatform) initProcess() error {
 	blackBrush, _, _ := procGetStockObject.Call(4) // BLACK_BRUSH = 4
 	wndClass.hbrBackground = windows.Handle(blackBrush)
 
-	cursor, _, _ := procLoadCursorW.Call(0, uintptr(idcArrow))
-	wndClass.hCursor = windows.Handle(cursor)
-	p.cursor = cursor
+	wndClass.hCursor = windows.Handle(shapeCursor(0))
 
 	// The window class is process-wide and registered once per process, so a
 	// second Init here registers a class that already exists, which fails with
@@ -755,11 +808,17 @@ func monitorDpiFromPoint(x, y int32, usePrimary bool) uint32 {
 	if monitor == 0 {
 		return 96
 	}
+	return monitorDpi(monitor)
+}
+
+// monitorDpi returns the effective DPI of monitor, a HMONITOR. Returns 96 as
+// a safe fallback when the shcore API is unavailable (pre-Win8.1).
+func monitorDpi(monitor uintptr) uint32 {
 	if err := procGetDpiForMonitor.Find(); err != nil {
 		return 96 // shcore.dll not available (pre-Win8.1)
 	}
 	var dpiX, dpiY uint32
-	hr, _, _ := procGetDpiForMonitor.Call(
+	hr, _, _ := syscall.SyscallN(procGetDpiForMonitor.Addr(),
 		monitor,
 		mdtEffectiveDpi,
 		uintptr(unsafe.Pointer(&dpiX)),
@@ -786,16 +845,16 @@ func dpiForWindow(hwnd uintptr) uint32 {
 // user32 exports GetDpiForWindow.
 func dpiForWindowWith(found bool, hwnd uintptr) uint32 {
 	if found && hwnd != 0 {
-		if dpi, _, _ := procGetDpiForWindow.Call(hwnd); dpi != 0 {
+		if dpi, _, _ := syscall.SyscallN(procGetDpiForWindow.Addr(), hwnd); dpi != 0 {
 			return uint32(dpi)
 		}
 	}
-	hdc, _, _ := procGetDC.Call(0) // screen DC
+	hdc, _, _ := syscall.SyscallN(procGetDC.Addr(), 0) // screen DC
 	if hdc == 0 {
 		return 96
 	}
-	dpi, _, _ := procGetDeviceCaps.Call(hdc, logpixelsx)
-	procReleaseDC.Call(0, hdc)
+	dpi, _, _ := syscall.SyscallN(procGetDeviceCaps.Addr(), hdc, logpixelsx)
+	syscall.SyscallN(procReleaseDC.Addr(), 0, hdc)
 	if dpi == 0 {
 		return 96
 	}
@@ -811,14 +870,14 @@ var (
 // at the given DPI. Falls back to AdjustWindowRectEx on pre-Win10 1607 systems.
 func adjustWindowRectForDpi(r *rect, style uintptr, dpi uint32) {
 	if err := procAdjustWindowRectExForDpi.Find(); err == nil {
-		procAdjustWindowRectExForDpi.Call(
+		syscall.SyscallN(procAdjustWindowRectExForDpi.Addr(),
 			uintptr(unsafe.Pointer(r)),
 			style,
 			0, // bMenu = FALSE
 			0, // dwExStyle = 0
 			uintptr(dpi))
 	} else {
-		procAdjustWindowRectEx.Call(
+		syscall.SyscallN(procAdjustWindowRectEx.Addr(),
 			uintptr(unsafe.Pointer(r)),
 			style,
 			0, // bMenu = FALSE
@@ -942,12 +1001,21 @@ func (p *windowsPlatform) createWindowWin32(config Config) (*win32Window, error)
 		height:    config.Height,
 		frameless: config.Frameless,
 		startTime: time.Now(),
+		cursor:    shapeCursor(0),
+
+		fullscreenOnShow: config.Fullscreen,
 	}
 
 	// Register window in the map for WndProc routing
 	p.windowMu.Lock()
 	p.windows[w.hwnd] = w
 	p.windowMu.Unlock()
+
+	// The monitor the window opens on is known without an event; only a
+	// change after this reports one.
+	monitor, metrics, known := w.readMonitor()
+	w.monitorHandle = monitor
+	w.monitor.record(metrics, known)
 
 	// Enable file drag-and-drop (WM_DROPFILES from shell32).
 	procDragAcceptFiles.Call(uintptr(w.hwnd), 1) // TRUE
@@ -1025,11 +1093,6 @@ func (p *windowsPlatform) CreateWindow(config Config) (PlatformWindow, error) {
 			w.setModalFrameCallback(cb)
 		}
 	}
-	// Apply the initial state while the window is still hidden, so the first
-	// surface is created at the monitor size and no windowed frame is shown.
-	if config.Fullscreen {
-		w.SetFullscreen(true)
-	}
 	return w, nil
 }
 
@@ -1078,9 +1141,15 @@ func (w *win32Window) SetMaxSize(width, height int) {
 	w.sizeMu.Unlock()
 }
 
+// SetCursor sets the cursor shown over this window's client area: at once
+// when the cursor is there, and at each WM_SETCURSOR after.
 func (w *win32Window) SetCursor(cursorID int) {
-	if w.platform != nil {
-		w.platform.SetCursor(cursorID)
+	w.cursor = shapeCursor(cursorID)
+	w.mouseMu.RLock()
+	inside := w.mouseInWindow
+	w.mouseMu.RUnlock()
+	if inside {
+		procSetCursor.Call(w.cursor)
 	}
 }
 
@@ -1178,6 +1247,32 @@ func (w *win32Window) IsFullscreen() bool {
 	return w.fullscreen
 }
 
+// MonitorMetrics returns the device-pixel size of the monitor holding most of
+// the window, the rect SetFullscreen covers, and its effective DPI as a scale.
+func (w *win32Window) MonitorMetrics() (MonitorMetrics, bool) {
+	_, metrics, ok := w.readMonitor()
+	return metrics, ok
+}
+
+// readMonitor answers the HMONITOR holding most of the window and what it
+// measures.
+func (w *win32Window) readMonitor() (uintptr, MonitorMetrics, bool) {
+	monitor, _, _ := syscall.SyscallN(procMonitorFromWindow.Addr(), uintptr(w.hwnd), monitorDefaultToNearest)
+	if monitor == 0 {
+		return 0, MonitorMetrics{}, false
+	}
+	var mi monitorInfo
+	mi.cbSize = uint32(unsafe.Sizeof(mi))
+	if ret, _, _ := syscall.SyscallN(procGetMonitorInfoW.Addr(), monitor, uintptr(unsafe.Pointer(&mi))); ret == 0 {
+		return monitor, MonitorMetrics{}, false
+	}
+	return monitor, MonitorMetrics{
+		Width:  int(mi.rcMonitor.right - mi.rcMonitor.left),
+		Height: int(mi.rcMonitor.bottom - mi.rcMonitor.top),
+		Scale:  float64(monitorDpi(monitor)) / 96.0,
+	}, true
+}
+
 // RequestSize resizes the window's content area to the given logical size in DIP.
 // Ignores the request when fullscreen. If the window is maximized, it is restored
 // first (winit pattern). The window position is preserved (SWP_NOMOVE).
@@ -1250,6 +1345,10 @@ func (w *win32Window) Show() {
 	procSetForegroundWindow.Call(uintptr(w.hwnd))
 	procSetFocusW.Call(uintptr(w.hwnd))
 	procUpdateWindow.Call(uintptr(w.hwnd))
+	if w.fullscreenOnShow {
+		w.fullscreenOnShow = false
+		w.SetFullscreen(true)
+	}
 }
 
 // Hide hides the window (ShowWindow with SW_HIDE).
@@ -1281,8 +1380,40 @@ func (w *win32Window) SetCursorMode(mode int) {
 	w.setCursorMode(mode)
 }
 
+// CursorMode returns the cursor mode in force: Normal while the window is not
+// active, whatever was requested.
 func (w *win32Window) CursorMode() int {
-	return w.cursorMode
+	return w.cursorModeInForce
+}
+
+// SetCursorPosition moves the cursor to a point in the client area
+// (SetCursorPos). Windows reports the move as a WM_MOUSEMOVE, which is dropped. While Locked
+// the cursor stays parked and the point is where releasing the lock puts it;
+// while Confined, ClipCursor keeps the cursor in the client area.
+func (w *win32Window) SetCursorPosition(x, y float64) error {
+	scale := w.scaleFactor()
+	target := point{x: int32(math.Round(x * scale)), y: int32(math.Round(y * scale))}
+	procClientToScreen.Call(uintptr(w.hwnd), uintptr(unsafe.Pointer(&target)))
+	if w.cursorMode == 1 {
+		w.savedCursorX = target.x
+		w.savedCursorY = target.y
+		return nil
+	}
+
+	var from point
+	procGetCursorPos.Call(uintptr(unsafe.Pointer(&from)))
+	if ok, _, err := procSetCursorPos.Call(uintptr(target.x), uintptr(target.y)); ok == 0 {
+		return fmt.Errorf("gogpu: SetCursorPos failed: %w", err)
+	}
+	// Read the position back: ClipCursor may have stopped the cursor short of
+	// the target. A cursor that did not move gets no WM_MOUSEMOVE.
+	var to point
+	procGetCursorPos.Call(uintptr(unsafe.Pointer(&to)))
+	if to != from {
+		procScreenToClient.Call(uintptr(w.hwnd), uintptr(unsafe.Pointer(&to)))
+		w.pendingPositions.Add(to.x, to.y)
+	}
+	return nil
 }
 
 func (w *win32Window) SetModalFrameCallback(fn func()) {
@@ -1299,6 +1430,12 @@ func (w *win32Window) StartDrag(paths []string, done func(DragResult)) {
 
 func (w *win32Window) Destroy() {
 	w.destroyIMEState()
+	// The cursor mode in force is given up here: once the window leaves
+	// p.windows, the deactivation DestroyWindow sends no longer reaches
+	// applyCursorMode, and the clip, which is the whole system's, would
+	// outlive the window and the process.
+	w.active = false
+	w.applyCursorMode()
 	if w.platform != nil {
 		w.platform.windowMu.Lock()
 		delete(w.platform.windows, w.hwnd)
@@ -1328,12 +1465,47 @@ var _ PlatformManager = (*windowsPlatform)(nil)
 
 // Init implements PlatformManager.Init — process-level initialization only.
 func (p *windowsPlatform) Init() error {
+	p.keyboardLayout, _, _ = procGetKeyboardLayout.Call(0)
 	return p.initProcess()
+}
+
+// KeyLabel answers the character the current layout prints on key,
+// unshifted: what ToUnicodeEx types for the virtual key the layout puts at
+// key's scancode, with no modifier down. A dead key answers its spacing
+// character, and leaves no dead key pending.
+func (p *windowsPlatform) KeyLabel(key gpucontext.Key) rune {
+	scancode, ok := scancodeOfKey(key)
+	if !ok {
+		return 0
+	}
+	// MapVirtualKeyEx takes an extended scancode with its 0xE0 prefix.
+	prefixed := scancode
+	if scancode&kfExtended != 0 {
+		prefixed = 0xE000 | scancode&0xFF
+	}
+	virtualKey, _, _ := syscall.SyscallN(procMapVirtualKeyExW.Addr(), prefixed, mapvkVscToVkEx, p.keyboardLayout)
+	if virtualKey == 0 {
+		return 0
+	}
+	var keyState [256]byte
+	var text [8]uint16
+	result, _, _ := syscall.SyscallN(procToUnicodeEx.Addr(), virtualKey, scancode&0xFF,
+		uintptr(unsafe.Pointer(&keyState[0])), uintptr(unsafe.Pointer(&text[0])), uintptr(len(text)),
+		toUnicodeKeepKeyboardState, p.keyboardLayout)
+	count := int32(result)
+	switch {
+	case count == 0:
+		return 0
+	case count < 0:
+		// A dead key, its spacing character in text.
+		count = 1
+	}
+	return utf16.Decode(text[:count])[0]
 }
 
 func (w *win32Window) updateSize() {
 	var r rect
-	procGetClientRect.Call(uintptr(w.hwnd), uintptr(unsafe.Pointer(&r)))
+	syscall.SyscallN(procGetClientRect.Addr(), uintptr(w.hwnd), uintptr(unsafe.Pointer(&r)))
 
 	w.sizeMu.Lock()
 	w.width = int(r.right - r.left)
@@ -1343,18 +1515,17 @@ func (w *win32Window) updateSize() {
 
 func (p *windowsPlatform) PollEvents() Event {
 	// Process all pending Windows messages (NULL HWND = all windows on this thread).
-	var m msg
+	// syscall.SyscallN directly: LazyProc.Call is //go:uintptrescapes and
+	// allocates its arguments on every call. The message's address is
+	// converted in each argument list, which keeps it valid for the call
+	// (unsafe.Pointer rule 4); a uintptr held in a variable would not.
 	for {
-		ret, _, _ := procPeekMessageW.Call(
-			uintptr(unsafe.Pointer(&m)),
-			0, 0, 0,
-			pmRemove,
-		)
+		ret, _, _ := syscall.SyscallN(procPeekMessageW.Addr(), uintptr(unsafe.Pointer(&p.polledMessage)), 0, 0, 0, pmRemove)
 		if ret == 0 {
 			break
 		}
-		procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
-		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
+		syscall.SyscallN(procTranslateMessage.Addr(), uintptr(unsafe.Pointer(&p.polledMessage)))
+		syscall.SyscallN(procDispatchMessageW.Addr(), uintptr(unsafe.Pointer(&p.polledMessage)))
 	}
 
 	// If an IME ended without a post-END WM_CHAR result, terminate the pending
@@ -1407,6 +1578,16 @@ func (w *win32Window) PhysicalSize() (width, height int) {
 	w.sizeMu.RLock()
 	defer w.sizeMu.RUnlock()
 	return w.width, w.height
+}
+
+// reportMonitorChange queues EventMonitorChanged when what MonitorMetrics
+// answers differs from what the window last reported. wndProc calls it.
+func (w *win32Window) reportMonitorChange(p *windowsPlatform) {
+	monitor, metrics, known := w.readMonitor()
+	w.monitorHandle = monitor
+	if w.monitor.record(metrics, known) {
+		p.queueEvent(Event{Type: EventMonitorChanged, WindowID: w.id})
+	}
 }
 
 // scaleFactor returns the DPI scale factor for the window.
@@ -1466,6 +1647,12 @@ func (p *windowsPlatform) Destroy() {
 	p.windowMu.Lock()
 	toDestroy := make([]*win32Window, 0, len(p.windows))
 	for hwnd, w := range p.windows {
+		if w != nil {
+			// The cursor mode in force is given up, as win32Window.Destroy
+			// does.
+			w.active = false
+			w.applyCursorMode()
+		}
 		toDestroy = append(toDestroy, w)
 		delete(p.windows, hwnd)
 	}
@@ -1504,8 +1691,13 @@ func (p *windowsPlatform) WaitEvents() {
 
 // WakeUp unblocks WaitEvents from any goroutine.
 // PostMessageW is thread-safe and wakes MsgWaitForMultipleObjectsEx.
+// With no window open there is nothing to post to, and nothing waits:
+// only a HostLoop runs with no window, and it never calls WaitEvents.
 func (p *windowsPlatform) WakeUp() {
-	procPostMessageW.Call(uintptr(p.primary.hwnd), uintptr(wmWakeUp), 0, 0)
+	if p.primary == nil {
+		return
+	}
+	syscall.SyscallN(procPostMessageW.Addr(), uintptr(p.primary.hwnd), uintptr(wmWakeUp), 0, 0)
 }
 
 // ScaleFactor returns the DPI scale factor for the primary window, or the primary
@@ -1562,12 +1754,12 @@ func (p *windowsPlatform) ClipboardWrite(text string) error {
 
 	procEmptyClipboard.Call()
 
-	utf16, err := windows.UTF16FromString(text)
+	utf16Text, err := windows.UTF16FromString(text)
 	if err != nil {
 		return err
 	}
 
-	size := len(utf16) * 2 // UTF-16 = 2 bytes per char
+	size := len(utf16Text) * 2 // UTF-16 = 2 bytes per char
 	h, _, _ := procGlobalAlloc.Call(gmemMoveable, uintptr(size))
 	if h == 0 {
 		return fmt.Errorf("GlobalAlloc failed")
@@ -1583,8 +1775,8 @@ func (p *windowsPlatform) ClipboardWrite(text string) error {
 	// ptr is a valid address from GlobalLock; uintptr -> Pointer conversion
 	// is the standard pattern for Win32 memory APIs.
 	dst := unsafe.Pointer(ptr) //nolint:govet // syscall return value from GlobalLock
-	for i := 0; i < len(utf16); i++ {
-		*(*uint16)(unsafe.Add(dst, uintptr(i)*2)) = utf16[i]
+	for i := 0; i < len(utf16Text); i++ {
+		*(*uint16)(unsafe.Add(dst, uintptr(i)*2)) = utf16Text[i]
 	}
 
 	procGlobalUnlock.Call(h)
@@ -1596,45 +1788,6 @@ func (p *windowsPlatform) ClipboardWrite(text string) error {
 	}
 	// After SetClipboardData succeeds, the system owns the handle
 	return nil
-}
-
-func (p *windowsPlatform) SetCursor(cursorID int) {
-	var idc uintptr
-	switch cursorID {
-	case 0:
-		idc = idcArrow // Default
-	case 1:
-		idc = idcHand // Pointer
-	case 2:
-		idc = idcIBeam // Text
-	case 3:
-		idc = idcCross // Crosshair
-	case 4:
-		idc = idcSizeAll // Move
-	case 5:
-		idc = idcSizeNS // ResizeNS
-	case 6:
-		idc = idcSizeWE // ResizeEW
-	case 7:
-		idc = idcSizeNWSE // ResizeNWSE
-	case 8:
-		idc = idcSizeNESW // ResizeNESW
-	case 9:
-		idc = idcNo // NotAllowed
-	case 10:
-		idc = idcWait // Wait
-	case 11: // None -- hide cursor
-		p.cursor = 0
-		procSetCursor.Call(0)
-		return
-	default:
-		idc = idcArrow
-	}
-	cursor, _, _ := procLoadCursorW.Call(0, idc)
-	if cursor != 0 {
-		p.cursor = cursor
-		procSetCursor.Call(cursor)
-	}
 }
 
 // DarkMode returns true if the system dark mode is active.
@@ -1830,93 +1983,105 @@ func (w *win32Window) setCursorMode(mode int) {
 		return
 	}
 
-	oldMode := w.cursorMode
+	if mode == 1 {
+		// Save current cursor position for restoration
+		var pt point
+		syscall.SyscallN(procGetCursorPos.Addr(), uintptr(unsafe.Pointer(&pt)))
+		w.savedCursorX = pt.x
+		w.savedCursorY = pt.y
+	}
+	wasLocked := w.cursorModeInForce == 1
 	w.cursorMode = mode
+	w.pendingPositions.Clear()
+	w.applyCursorMode()
+
+	// Restore cursor position when the application lets a lock in force go
+	if wasLocked {
+		syscall.SyscallN(procSetCursorPos.Addr(), uintptr(w.savedCursorX), uintptr(w.savedCursorY))
+	}
+}
+
+// applyCursorMode puts the requested cursor mode in force while the window is
+// active, and Normal while it is not: the clip and the hidden cursor are the
+// active window's alone.
+func (w *win32Window) applyCursorMode() {
+	mode := 0
+	if w.active {
+		mode = w.cursorMode
+	}
+	if mode == 0 && w.cursorModeInForce == 0 {
+		return
+	}
+	w.cursorModeInForce = mode
 
 	switch mode {
 	case 1: // Locked
-		// Save current cursor position for restoration
-		var pt point
-		procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
-		w.savedCursorX = pt.x
-		w.savedCursorY = pt.y
-
 		// Compute window center in screen coordinates
 		w.updateCursorClipRect()
 
 		// Clip cursor to window
 		var r rect
-		procGetClientRect.Call(uintptr(w.hwnd), uintptr(unsafe.Pointer(&r)))
+		syscall.SyscallN(procGetClientRect.Addr(), uintptr(w.hwnd), uintptr(unsafe.Pointer(&r)))
 		var origin point
-		procClientToScreen.Call(uintptr(w.hwnd), uintptr(unsafe.Pointer(&origin)))
+		syscall.SyscallN(procClientToScreen.Addr(), uintptr(w.hwnd), uintptr(unsafe.Pointer(&origin)))
 		clipRect := rect{
 			left:   origin.x + r.left,
 			top:    origin.y + r.top,
 			right:  origin.x + r.right,
 			bottom: origin.y + r.bottom,
 		}
-		procClipCursor.Call(uintptr(unsafe.Pointer(&clipRect)))
+		syscall.SyscallN(procClipCursor.Addr(), uintptr(unsafe.Pointer(&clipRect)))
 
 		// Hide cursor
 		if !w.cursorHidden {
-			procShowCursorW.Call(0) // FALSE = hide
+			syscall.SyscallN(procShowCursorW.Addr(), 0) // FALSE = hide
 			w.cursorHidden = true
 		}
 
 		// Warp to center
-		procSetCursorPos.Call(uintptr(w.cursorCenterX), uintptr(w.cursorCenterY))
+		syscall.SyscallN(procSetCursorPos.Addr(), uintptr(w.cursorCenterX), uintptr(w.cursorCenterY))
 
 	case 2: // Confined
 		// Clip cursor to window
 		var r rect
-		procGetClientRect.Call(uintptr(w.hwnd), uintptr(unsafe.Pointer(&r)))
+		syscall.SyscallN(procGetClientRect.Addr(), uintptr(w.hwnd), uintptr(unsafe.Pointer(&r)))
 		var origin point
-		procClientToScreen.Call(uintptr(w.hwnd), uintptr(unsafe.Pointer(&origin)))
+		syscall.SyscallN(procClientToScreen.Addr(), uintptr(w.hwnd), uintptr(unsafe.Pointer(&origin)))
 		clipRect := rect{
 			left:   origin.x + r.left,
 			top:    origin.y + r.top,
 			right:  origin.x + r.right,
 			bottom: origin.y + r.bottom,
 		}
-		procClipCursor.Call(uintptr(unsafe.Pointer(&clipRect)))
+		syscall.SyscallN(procClipCursor.Addr(), uintptr(unsafe.Pointer(&clipRect)))
 
 		// Show cursor if it was hidden
 		if w.cursorHidden {
-			procShowCursorW.Call(1) // TRUE = show
+			syscall.SyscallN(procShowCursorW.Addr(), 1) // TRUE = show
 			w.cursorHidden = false
-		}
-
-		// Restore cursor position if coming from locked mode
-		if oldMode == 1 {
-			procSetCursorPos.Call(uintptr(w.savedCursorX), uintptr(w.savedCursorY))
 		}
 
 	default: // Normal (0)
 		// Release clip
-		procClipCursor.Call(0)
+		syscall.SyscallN(procClipCursor.Addr(), 0)
 
 		// Show cursor if hidden
 		if w.cursorHidden {
-			procShowCursorW.Call(1) // TRUE = show
+			syscall.SyscallN(procShowCursorW.Addr(), 1) // TRUE = show
 			w.cursorHidden = false
-		}
-
-		// Restore cursor position if coming from locked mode
-		if oldMode == 1 {
-			procSetCursorPos.Call(uintptr(w.savedCursorX), uintptr(w.savedCursorY))
 		}
 	}
 }
 
 func (p *windowsPlatform) CursorMode() int {
-	return p.primary.cursorMode
+	return p.primary.CursorMode()
 }
 
 func (w *win32Window) updateCursorClipRect() {
 	var r rect
-	procGetClientRect.Call(uintptr(w.hwnd), uintptr(unsafe.Pointer(&r)))
+	syscall.SyscallN(procGetClientRect.Addr(), uintptr(w.hwnd), uintptr(unsafe.Pointer(&r)))
 	var origin point
-	procClientToScreen.Call(uintptr(w.hwnd), uintptr(unsafe.Pointer(&origin)))
+	syscall.SyscallN(procClientToScreen.Addr(), uintptr(w.hwnd), uintptr(unsafe.Pointer(&origin)))
 	w.cursorCenterX = origin.x + (r.right-r.left)/2
 	w.cursorCenterY = origin.y + (r.bottom-r.top)/2
 }
@@ -2023,9 +2188,9 @@ func (p *windowsPlatform) handleDropFiles(w *win32Window, wParam uintptr) {
 	hDrop := wParam
 
 	// Query file count: index 0xFFFFFFFF returns the number of files.
-	count, _, _ := procDragQueryFileW.Call(hDrop, 0xFFFFFFFF, 0, 0)
+	count, _, _ := syscall.SyscallN(procDragQueryFileW.Addr(), hDrop, 0xFFFFFFFF, 0, 0)
 	if count == 0 {
-		procDragFinish.Call(hDrop)
+		syscall.SyscallN(procDragFinish.Addr(), hDrop)
 		return
 	}
 
@@ -2034,22 +2199,22 @@ func (p *windowsPlatform) handleDropFiles(w *win32Window, wParam uintptr) {
 
 	for i := uintptr(0); i < count; i++ {
 		// Query required buffer length (returns number of characters, not including null).
-		needed, _, _ := procDragQueryFileW.Call(hDrop, i, 0, 0)
+		needed, _, _ := syscall.SyscallN(procDragQueryFileW.Addr(), hDrop, i, 0, 0)
 		if needed == 0 {
 			continue
 		}
 		if needed+1 > uintptr(len(buf)) {
 			buf = make([]uint16, needed+1)
 		}
-		procDragQueryFileW.Call(hDrop, i, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+		syscall.SyscallN(procDragQueryFileW.Addr(), hDrop, i, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
 		paths = append(paths, syscall.UTF16ToString(buf[:needed]))
 	}
 
 	// Query the drop point (in client coordinates).
 	var pt point
-	procDragQueryPoint.Call(hDrop, uintptr(unsafe.Pointer(&pt)))
+	syscall.SyscallN(procDragQueryPoint.Addr(), hDrop, uintptr(unsafe.Pointer(&pt)))
 
-	procDragFinish.Call(hDrop)
+	syscall.SyscallN(procDragFinish.Addr(), hDrop)
 
 	if len(paths) > 0 {
 		p.queueEvent(Event{
@@ -2338,6 +2503,18 @@ var keyByScancode = map[uintptr]gpucontext.Key{
 	scRightSuper:   gpucontext.KeyRightSuper,
 }
 
+// scancodeOfKey answers the scancode keyByScancode names key at, the lowest
+// when it names several, and false when it names none.
+func scancodeOfKey(key gpucontext.Key) (uintptr, bool) {
+	var found uintptr
+	for scancode, named := range keyByScancode {
+		if named == key && (found == 0 || scancode < found) {
+			found = scancode
+		}
+	}
+	return found, found != 0
+}
+
 // getKeyState calls GetKeyState to check if a key is pressed.
 var procGetKeyState = user32.NewProc("GetKeyState")
 
@@ -2346,38 +2523,38 @@ func getKeyModifiers() gpucontext.Modifiers {
 	var mods gpucontext.Modifiers
 
 	// Check shift
-	ret, _, _ := procGetKeyState.Call(uintptr(vkShift))
+	ret, _, _ := syscall.SyscallN(procGetKeyState.Addr(), uintptr(vkShift))
 	if int16(ret) < 0 {
 		mods |= gpucontext.ModShift
 	}
 
 	// Check control
-	ret, _, _ = procGetKeyState.Call(uintptr(vkControl))
+	ret, _, _ = syscall.SyscallN(procGetKeyState.Addr(), uintptr(vkControl))
 	if int16(ret) < 0 {
 		mods |= gpucontext.ModControl
 	}
 
 	// Check alt
-	ret, _, _ = procGetKeyState.Call(uintptr(vkMenu))
+	ret, _, _ = syscall.SyscallN(procGetKeyState.Addr(), uintptr(vkMenu))
 	if int16(ret) < 0 {
 		mods |= gpucontext.ModAlt
 	}
 
 	// Check super (Windows key)
-	retL, _, _ := procGetKeyState.Call(uintptr(vkLWin))
-	retR, _, _ := procGetKeyState.Call(uintptr(vkRWin))
+	retL, _, _ := syscall.SyscallN(procGetKeyState.Addr(), uintptr(vkLWin))
+	retR, _, _ := syscall.SyscallN(procGetKeyState.Addr(), uintptr(vkRWin))
 	if int16(retL) < 0 || int16(retR) < 0 {
 		mods |= gpucontext.ModSuper
 	}
 
 	// Check caps lock (toggle state)
-	ret, _, _ = procGetKeyState.Call(uintptr(vkCapital))
+	ret, _, _ = syscall.SyscallN(procGetKeyState.Addr(), uintptr(vkCapital))
 	if ret&1 != 0 {
 		mods |= gpucontext.ModCapsLock
 	}
 
 	// Check num lock (toggle state)
-	ret, _, _ = procGetKeyState.Call(uintptr(vkNumLock))
+	ret, _, _ = syscall.SyscallN(procGetKeyState.Addr(), uintptr(vkNumLock))
 	if ret&1 != 0 {
 		mods |= gpucontext.ModNumLock
 	}
@@ -2553,11 +2730,11 @@ func keyFromMessage(wParam, lParam uintptr) gpucontext.Key {
 // This is the standard GLFW/Ebiten approach for handling AltGr correctly.
 func isAltGrSequence() bool {
 	// Get current message timestamp
-	currentTime, _, _ := procGetMessageTime.Call()
+	currentTime, _, _ := syscall.SyscallN(procGetMessageTime.Addr())
 
 	// Peek at next message without removing it
 	var next msgStruct
-	ret, _, _ := procPeekMessageW.Call(
+	ret, _, _ := syscall.SyscallN(procPeekMessageW.Addr(),
 		uintptr(unsafe.Pointer(&next)),
 		0, // NULL hwnd = all windows
 		0, // wMsgFilterMin
@@ -2593,7 +2770,7 @@ func (w *win32Window) trackMouseLeave() {
 		hwndTrack: w.hwnd,
 	}
 	// TrackMouseEvent returns BOOL; we ignore the result as failure is non-fatal
-	ret, _, _ := procTrackMouseEvent.Call(uintptr(unsafe.Pointer(&tme)))
+	ret, _, _ := syscall.SyscallN(procTrackMouseEvent.Addr(), uintptr(unsafe.Pointer(&tme)))
 	_ = ret // Ignore return value
 }
 
@@ -2652,7 +2829,7 @@ func (w *win32Window) mouseCapture(wParam uintptr) {
 	w.mouseMu.Unlock()
 
 	if !wasPressedBefore {
-		procSetCapture.Call(uintptr(w.hwnd))
+		syscall.SyscallN(procSetCapture.Addr(), uintptr(w.hwnd))
 	}
 }
 
@@ -2664,7 +2841,7 @@ func (w *win32Window) mouseRelease(wParam uintptr) {
 	w.mouseMu.Unlock()
 
 	if newButtons == gpucontext.ButtonsNone {
-		procReleaseCapture.Call()
+		syscall.SyscallN(procReleaseCapture.Addr())
 	}
 }
 
@@ -2756,7 +2933,7 @@ func (w *win32Window) createPointerEventFromWMPointer(
 
 	// Get pointer info
 	var info pointerInfo
-	ret, _, _ := procGetPointerInfo.Call(uintptr(pointerID), uintptr(unsafe.Pointer(&info)))
+	ret, _, _ := syscall.SyscallN(procGetPointerInfo.Addr(), uintptr(pointerID), uintptr(unsafe.Pointer(&info)))
 	if ret == 0 {
 		// Fallback: use lParam coordinates
 		x, y := extractMousePos(lParam)
@@ -2776,7 +2953,7 @@ func (w *win32Window) createPointerEventFromWMPointer(
 	// Convert screen coordinates to client coordinates (physical pixels),
 	// then to logical (DIP) coordinates for UI layout.
 	var origin point
-	procClientToScreen.Call(uintptr(w.hwnd), uintptr(unsafe.Pointer(&origin)))
+	syscall.SyscallN(procClientToScreen.Addr(), uintptr(w.hwnd), uintptr(unsafe.Pointer(&origin)))
 	x := float64(info.ptPixelLocation.x - origin.x)
 	y := float64(info.ptPixelLocation.y - origin.y)
 	if scale := w.scaleFactor(); scale > 1.0 {
@@ -2802,7 +2979,7 @@ func (w *win32Window) createPointerEventFromWMPointer(
 	// For pen input, get detailed pen info
 	if pointerType == gpucontext.PointerTypePen {
 		var penInfo pointerPenInfo
-		ret, _, _ = procGetPointerPenInfo.Call(uintptr(pointerID), uintptr(unsafe.Pointer(&penInfo)))
+		ret, _, _ = syscall.SyscallN(procGetPointerPenInfo.Addr(), uintptr(pointerID), uintptr(unsafe.Pointer(&penInfo)))
 		if ret != 0 {
 			// Pressure: 0-1024 -> 0.0-1.0
 			pressure = float32(penInfo.pressure) / 1024.0
@@ -2840,7 +3017,7 @@ func (w *win32Window) createPointerEventFromWMPointer(
 func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr {
 	p := globalPlatform
 	if p == nil {
-		ret, _, _ := procDefWindowProcW.Call(uintptr(hwnd), uintptr(message), wParam, lParam)
+		ret, _, _ := syscall.SyscallN(procDefWindowProcW.Addr(), uintptr(hwnd), uintptr(message), wParam, lParam)
 		return ret
 	}
 
@@ -2848,7 +3025,7 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 	w := p.windows[hwnd]
 	p.windowMu.RUnlock()
 	if w == nil {
-		ret, _, _ := procDefWindowProcW.Call(uintptr(hwnd), uintptr(message), wParam, lParam)
+		ret, _, _ := syscall.SyscallN(procDefWindowProcW.Addr(), uintptr(hwnd), uintptr(message), wParam, lParam)
 		return ret
 	}
 
@@ -2858,10 +3035,17 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 		p.queueEvent(Event{Type: EventClose, WindowID: w.id})
 		return 0
 
+	case wmInputLangChange:
+		// Each window of the thread may hear the one change: report it once.
+		if lParam != p.keyboardLayout {
+			p.keyboardLayout = lParam
+			p.queueEvent(Event{Type: EventKeyboardLayoutChanged, WindowID: w.id})
+		}
+
 	case wmGetMinMaxInfo:
 		mmi := (*minMaxInfo)(unsafe.Pointer(lParam)) //nolint:govet // lParam is MINMAXINFO*
 		// Let DefWindowProc fill defaults first.
-		procDefWindowProcW.Call(uintptr(hwnd), uintptr(message), wParam, lParam)
+		syscall.SyscallN(procDefWindowProcW.Addr(), uintptr(hwnd), uintptr(message), wParam, lParam)
 		w.sizeMu.RLock()
 		minW, minH, maxW, maxH := w.minWidth, w.minHeight, w.maxWidth, w.maxHeight
 		w.sizeMu.RUnlock()
@@ -2901,7 +3085,7 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 		w.callbackMu.RUnlock()
 		if frameless {
 			// Invalidate client area to force GPU redraw over any NC artifacts.
-			procInvalidateRect.Call(uintptr(w.hwnd), 0, 0)
+			syscall.SyscallN(procInvalidateRect.Addr(), uintptr(w.hwnd), 0, 0)
 			return 1
 		}
 
@@ -2923,16 +3107,16 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 			frameTop := rgrc.top
 
 			// Let Windows calculate NC area (borders, title bar)
-			procDefWindowProcW.Call(uintptr(hwnd), uintptr(message), wParam, lParam)
+			syscall.SyscallN(procDefWindowProcW.Addr(), uintptr(hwnd), uintptr(message), wParam, lParam)
 
 			// Restore top -- removes title bar but keeps side/bottom borders
 			rgrc.top = frameTop
 
-			if ret, _, _ := procIsZoomed.Call(uintptr(w.hwnd)); ret != 0 {
+			if ret, _, _ := syscall.SyscallN(procIsZoomed.Addr(), uintptr(w.hwnd)); ret != 0 {
 				// When maximized, add frame border to top to prevent
 				// window from extending above the screen
-				borderY, _, _ := procGetSystemMetrics.Call(smCYSizeFrame)
-				padded, _, _ := procGetSystemMetrics.Call(smCXPaddedBorder)
+				borderY, _, _ := syscall.SyscallN(procGetSystemMetrics.Addr(), smCYSizeFrame)
+				padded, _, _ := syscall.SyscallN(procGetSystemMetrics.Addr(), smCXPaddedBorder)
 				rgrc.top += int32(borderY + padded)
 			}
 			return 0
@@ -2952,7 +3136,7 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 
 			// Convert screen to client coordinates
 			pt := point{x: int32(screenX), y: int32(screenY)}
-			procScreenToClient.Call(uintptr(w.hwnd), uintptr(unsafe.Pointer(&pt)))
+			syscall.SyscallN(procScreenToClient.Addr(), uintptr(w.hwnd), uintptr(unsafe.Pointer(&pt)))
 
 			// Convert to logical (DIP) coordinates
 			scale := w.scaleFactor()
@@ -2981,17 +3165,8 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 
 	case wmActivate:
 		// Release cursor grab on focus loss, re-grab on focus gain.
-		activationState := wParam & 0xFFFF
-		if activationState == waInactive && w.cursorMode != 0 {
-			procClipCursor.Call(0)
-			if w.cursorHidden {
-				procShowCursorW.Call(1)
-				w.cursorHidden = false
-			}
-		}
-		if activationState != waInactive && w.cursorMode != 0 {
-			w.setCursorMode(w.cursorMode)
-		}
+		w.active = wParam&0xFFFF != waInactive
+		w.applyCursorMode()
 
 	case wmDropFiles:
 		p.handleDropFiles(w, wParam)
@@ -3035,7 +3210,7 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 			right:  int32(float64(logW) * scale),
 			bottom: int32(float64(logH) * scale),
 		}
-		curStyle, _, _ := procGetWindowLongPtrW.Call(uintptr(w.hwnd), gwlStyle)
+		curStyle, _, _ := syscall.SyscallN(procGetWindowLongPtrW.Addr(), uintptr(w.hwnd), gwlStyle)
 		adjustWindowRectForDpi(&outerRect, curStyle, newDpi)
 		sizeOut.cx = outerRect.right - outerRect.left
 		sizeOut.cy = outerRect.bottom - outerRect.top
@@ -3045,7 +3220,7 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 		// Window moved to a monitor with different DPI.
 		// lParam points to a RECT with the suggested new position/size.
 		suggestedRect := (*rect)(unsafe.Pointer(lParam)) //nolint:govet // lParam is RECT*
-		procSetWindowPos.Call(uintptr(w.hwnd), 0,
+		syscall.SyscallN(procSetWindowPos.Addr(), uintptr(w.hwnd), 0,
 			uintptr(suggestedRect.left),
 			uintptr(suggestedRect.top),
 			uintptr(suggestedRect.right-suggestedRect.left),
@@ -3076,10 +3251,30 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 			PhysicalWidth:  physW,
 			PhysicalHeight: physH,
 		})
+
+		// The monitor's scale changed, whether or not the window moved.
+		w.reportMonitorChange(p)
 		return 0
 
+	case wmWindowPosChanged:
+		// A move or resize may put most of the window on another monitor,
+		// one of the same DPI included, which sends no WM_DPICHANGED: it is
+		// read again only when the monitor holding most of it is another.
+		// DefWindowProc below still sends WM_SIZE and WM_MOVE.
+		pos := (*windowPos)(unsafe.Pointer(lParam)) //nolint:govet // lParam is WINDOWPOS*
+		if pos.flags&(swpNoMove|swpNoSize) != swpNoMove|swpNoSize {
+			monitor, _, _ := syscall.SyscallN(procMonitorFromWindow.Addr(), uintptr(w.hwnd), monitorDefaultToNearest)
+			if monitor != w.monitorHandle {
+				w.reportMonitorChange(p)
+			}
+		}
+
+	case wmDisplayChange:
+		// A monitor's resolution changed, or one was added or removed.
+		w.reportMonitorChange(p)
+
 	case wmDestroy:
-		procPostQuitMessage.Call(0)
+		syscall.SyscallN(procPostQuitMessage.Addr(), 0)
 		return 0
 
 	case wmEraseBkgnd:
@@ -3091,7 +3286,7 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 
 	case wmPaint:
 		// Validate the paint region so Windows stops sending WM_PAINT.
-		ret, _, _ := procDefWindowProcW.Call(uintptr(hwnd), uintptr(message), wParam, lParam)
+		ret, _, _ := syscall.SyscallN(procDefWindowProcW.Addr(), uintptr(hwnd), uintptr(message), wParam, lParam)
 		// Queue EventExpose so the event-driven render loop repaints.
 		// Without this, the window stays black after alt-tab or uncovering
 		// until a mouse/keyboard event arrives (matches X11 Expose pattern).
@@ -3102,8 +3297,11 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 		newWidth := int(lParam & 0xFFFF)
 		newHeight := int((lParam >> 16) & 0xFFFF)
 
+		// A zero size is kept too: a minimized window has no client area, so
+		// it reports 0x0 until the restore's WM_SIZE, as GetClientRect
+		// answers, and a frame loop draws nothing meanwhile.
 		w.sizeMu.Lock()
-		sizeChanged := newWidth > 0 && newHeight > 0 && (newWidth != w.width || newHeight != w.height)
+		sizeChanged := newWidth != w.width || newHeight != w.height
 		inSizeMove := w.inSizeMove
 		if sizeChanged {
 			w.width = newWidth
@@ -3136,10 +3334,9 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 				PhysicalHeight: newHeight,
 			})
 
-			// Update cursor clip rect if locked or confined
-			if w.cursorMode != 0 {
-				w.setCursorMode(w.cursorMode)
-			}
+			// A locked or confined cursor's clip and center follow the new
+			// client area.
+			w.applyCursorMode()
 		}
 		return 0
 
@@ -3148,10 +3345,10 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 		// When the user clicks the title bar or resize border, DefWindowProc runs
 		// a nested modal loop to distinguish click from drag (~500ms delay).
 		// Starting the timer here keeps animation alive during that delay.
-		procSetTimer.Call(uintptr(w.hwnd), renderTimerID, renderTimerMS, 0)
+		syscall.SyscallN(procSetTimer.Addr(), uintptr(w.hwnd), renderTimerID, renderTimerMS, 0)
 
 		// DefWindowProc handles the actual drag/resize detection (may block).
-		ret, _, _ := procDefWindowProcW.Call(uintptr(hwnd), uintptr(message), wParam, lParam)
+		ret, _, _ := syscall.SyscallN(procDefWindowProcW.Addr(), uintptr(hwnd), uintptr(message), wParam, lParam)
 
 		// If DefWindowProc returned without entering a modal loop, kill the timer.
 		// WM_ENTERSIZEMOVE sets inSizeMove=true; if still false, no modal loop started.
@@ -3159,7 +3356,7 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 		inModal := w.inSizeMove
 		w.sizeMu.RUnlock()
 		if !inModal {
-			procKillTimer.Call(uintptr(w.hwnd), renderTimerID)
+			syscall.SyscallN(procKillTimer.Addr(), uintptr(w.hwnd), renderTimerID)
 		}
 		return ret
 
@@ -3171,12 +3368,12 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 		// Ensure render timer is running for the modal resize/move loop.
 		// Timer may already be running from WM_NCLBUTTONDOWN; SetTimer with
 		// the same ID safely replaces it (no duplicate timers).
-		procSetTimer.Call(uintptr(w.hwnd), renderTimerID, renderTimerMS, 0)
+		syscall.SyscallN(procSetTimer.Addr(), uintptr(w.hwnd), renderTimerID, renderTimerMS, 0)
 		return 0
 
 	case wmExitSizeMove:
 		// Stop the render timer -- normal main loop rendering resumes.
-		procKillTimer.Call(uintptr(w.hwnd), renderTimerID)
+		syscall.SyscallN(procKillTimer.Addr(), uintptr(w.hwnd), renderTimerID)
 
 		w.sizeMu.Lock()
 		w.inSizeMove = false
@@ -3194,6 +3391,9 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 			PhysicalWidth:  physW,
 			PhysicalHeight: physH,
 		})
+		// The loop's resizes and moves left the clip and center where they
+		// were.
+		w.applyCursorMode()
 		return 0
 
 	case wmTimer:
@@ -3216,12 +3416,12 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 		// Convert to Key using scancode-based translation (GLFW/Ebiten pattern)
 		// This correctly handles Left/Right modifiers and AltGr
 		key := translateKey(wParam, lParam)
-		mods := getKeyModifiers()
 
 		// Skip if key is unknown (e.g., Ctrl part of AltGr sequence)
 		if key == gpucontext.KeyUnknown {
 			return 0
 		}
+		mods := getKeyModifiers()
 
 		// Dispatch keyboard event
 		w.dispatchKeyEvent(key, mods, true)
@@ -3231,7 +3431,7 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 		if message == wmSysKeydown {
 			// Alt+F4 should still close the window
 			if wParam == vkF4 && mods&gpucontext.ModAlt != 0 {
-				ret, _, _ := procDefWindowProcW.Call(uintptr(hwnd), uintptr(message), wParam, lParam)
+				ret, _, _ := syscall.SyscallN(procDefWindowProcW.Addr(), uintptr(hwnd), uintptr(message), wParam, lParam)
 				return ret
 			}
 			// Suppress other system key behavior (menu activation)
@@ -3242,12 +3442,12 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 	case wmKeyup, wmSysKeyup:
 		// Convert to Key using scancode-based translation (GLFW/Ebiten pattern)
 		key := translateKey(wParam, lParam)
-		mods := getKeyModifiers()
 
 		// Skip if key is unknown (e.g., Ctrl part of AltGr sequence)
 		if key == gpucontext.KeyUnknown {
 			return 0
 		}
+		mods := getKeyModifiers()
 
 		// Dispatch keyboard event
 		w.dispatchKeyEvent(key, mods, false)
@@ -3348,15 +3548,15 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 		return 0
 
 	case wmSetCursor:
-		// Restore cursor to arrow when in client area.
-		// This fixes resize cursor staying after resize ends.
+		// Show the window's own cursor in the client area. This also
+		// replaces a resize cursor left over once a resize ends.
 		hitTest := lParam & 0xFFFF
 		if hitTest == htClient {
-			_, _, _ = procSetCursor.Call(p.cursor)
+			_, _, _ = syscall.SyscallN(procSetCursor.Addr(), w.cursor)
 			return 1 // Cursor was set
 		}
 		// Let Windows handle non-client area cursors
-		ret, _, _ := procDefWindowProcW.Call(uintptr(hwnd), uintptr(message), wParam, lParam)
+		ret, _, _ := syscall.SyscallN(procDefWindowProcW.Addr(), uintptr(hwnd), uintptr(message), wParam, lParam)
 		return ret
 
 	// Pointer input (touch/pen via WM_POINTER*, Windows 8+)
@@ -3392,12 +3592,12 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 		x, y := extractMousePos(lParam)
 
 		// In locked mode, compute delta from center and warp back
-		if w.cursorMode == 1 {
+		if w.cursorModeInForce == 1 {
 			// Convert client coords to screen coords to compare with center
 			var screenPt point
 			screenPt.x = int32(x)
 			screenPt.y = int32(y)
-			procClientToScreen.Call(uintptr(w.hwnd), uintptr(unsafe.Pointer(&screenPt)))
+			syscall.SyscallN(procClientToScreen.Addr(), uintptr(w.hwnd), uintptr(unsafe.Pointer(&screenPt)))
 
 			deltaX := float64(screenPt.x - w.cursorCenterX)
 			deltaY := float64(screenPt.y - w.cursorCenterY)
@@ -3408,7 +3608,7 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 			}
 
 			// Warp cursor back to center
-			procSetCursorPos.Call(uintptr(w.cursorCenterX), uintptr(w.cursorCenterY))
+			syscall.SyscallN(procSetCursorPos.Addr(), uintptr(w.cursorCenterX), uintptr(w.cursorCenterY))
 
 			// Update mouse state
 			w.mouseMu.Lock()
@@ -3422,6 +3622,20 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 			ev.DeltaX = deltaX
 			ev.DeltaY = deltaY
 			w.dispatchPointerEvent(ev)
+			return 0
+		}
+
+		// A SetCursorPosition move is not the user's: take its position,
+		// report nothing. Windows makes each WM_MOUSEMOVE from where the cursor
+		// is now, so set positions whose move did not come were merged into
+		// this one.
+		positionSet := w.pendingPositions.Arrived(int32(x), int32(y))
+		w.pendingPositions.Clear()
+		if positionSet {
+			w.mouseMu.Lock()
+			w.mouseX = x
+			w.mouseY = y
+			w.mouseMu.Unlock()
 			return 0
 		}
 
@@ -3549,7 +3763,7 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 		// Convert to client coordinates using ScreenToClient
 		screenX, screenY := extractMousePos(lParam)
 		pt := point{x: int32(screenX), y: int32(screenY)}
-		procScreenToClient.Call(uintptr(w.hwnd), uintptr(unsafe.Pointer(&pt)))
+		syscall.SyscallN(procScreenToClient.Addr(), uintptr(w.hwnd), uintptr(unsafe.Pointer(&pt)))
 		x, y := float64(pt.x), float64(pt.y)
 		// Convert physical pixels -> logical (DIP) coordinates.
 		// ScreenToClient returns physical pixels; UI uses logical coordinates
@@ -3578,7 +3792,7 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 		// Convert to client coordinates using ScreenToClient
 		screenX, screenY := extractMousePos(lParam)
 		pt := point{x: int32(screenX), y: int32(screenY)}
-		procScreenToClient.Call(uintptr(w.hwnd), uintptr(unsafe.Pointer(&pt)))
+		syscall.SyscallN(procScreenToClient.Addr(), uintptr(w.hwnd), uintptr(unsafe.Pointer(&pt)))
 		x, y := float64(pt.x), float64(pt.y)
 		// Convert physical pixels -> logical (DIP) coordinates.
 		// ScreenToClient returns physical pixels; UI uses logical coordinates
@@ -3602,7 +3816,7 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 		return 0
 	}
 
-	ret, _, _ := procDefWindowProcW.Call(uintptr(hwnd), uintptr(message), wParam, lParam)
+	ret, _, _ := syscall.SyscallN(procDefWindowProcW.Addr(), uintptr(hwnd), uintptr(message), wParam, lParam)
 	return ret
 }
 
@@ -3667,4 +3881,40 @@ func (p *windowsPlatform) ShowSaveFileDialog(opts FileDialogOptions) (string, er
 		hwnd = uintptr(p.primary.hwnd)
 	}
 	return showSaveFileDialog(hwnd, opts)
+}
+
+// shapeCursor loads the system cursor of a gpucontext.CursorShape value, 0
+// for CursorNone, which hides the cursor.
+func shapeCursor(cursorID int) uintptr {
+	var idc uintptr
+	switch cursorID {
+	case 0:
+		idc = idcArrow // Default
+	case 1:
+		idc = idcHand // Pointer
+	case 2:
+		idc = idcIBeam // Text
+	case 3:
+		idc = idcCross // Crosshair
+	case 4:
+		idc = idcSizeAll // Move
+	case 5:
+		idc = idcSizeNS // ResizeNS
+	case 6:
+		idc = idcSizeWE // ResizeEW
+	case 7:
+		idc = idcSizeNWSE // ResizeNWSE
+	case 8:
+		idc = idcSizeNESW // ResizeNESW
+	case 9:
+		idc = idcNo // NotAllowed
+	case 10:
+		idc = idcWait // Wait
+	case 11: // None
+		return 0
+	default:
+		idc = idcArrow
+	}
+	cursor, _, _ := procLoadCursorW.Call(0, idc)
+	return cursor
 }

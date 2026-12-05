@@ -35,7 +35,7 @@ Built on [gogpu/wgpu](https://github.com/gogpu/wgpu) — the unified Go WebGPU p
 |----------|--------------|
 | **Backends** | Pure Go (default), Rust FFI (`-tags rust`), Browser WASM — via [gogpu/wgpu](https://github.com/gogpu/wgpu) |
 | **Graphics API** | Runtime selection: Vulkan, DX12, Metal, GLES, Software |
-| **Platforms** | Windows (Vulkan/DX12/GLES), Linux X11/Wayland (Vulkan/GLES), macOS (Metal), Browser/WASM (WebGPU) |
+| **Platforms** | Windows (Vulkan/DX12/GLES), Linux X11/Wayland (Vulkan/GLES), macOS (Metal), Browser/WASM (WebGPU), Android arm64 (Vulkan, in progress) |
 | **Rendering** | Event-driven three-state model (idle/animating/continuous), 0% CPU when idle (lazy acquire), zero-copy surface rendering, damage-aware presentation |
 | **Input Models** | Three coexisting models: callbacks (`EventSource`), state polling (`Input()`, Ebiten-style), SDL-style event queue (`PollInputEvent()`) |
 | **Text Input (IME)** | Windows (IMM32) and macOS (NSTextInputClient): composition start/update/end with preedit and UTF-8 cursor ranges, committed text, candidate-area placement; password and hidden content keep the system IME disabled; Linux X11/Wayland to follow (#331) |
@@ -629,7 +629,7 @@ Vulkan     DX12  Metal  GLES   Software
 | `window/` | Window configuration |
 | `input/` | Keyboard and mouse input |
 | `sound/` | Platform system sounds — 12 types: Click, Invoke, Focus, Navigate, Show/Hide, Alert, Error, Warning, Success (UWP parity) |
-| `internal/platform/` | Platform-specific windowing (Win32, Cocoa, X11, Wayland, Browser) |
+| `internal/platform/` | Platform-specific windowing (Win32, Cocoa, X11, Wayland, Browser, Android) |
 | `internal/thread/` | Multi-thread rendering (RenderLoop) |
 
 > **Rust backend:** Rust/wgpu-native selection lives inside [gogpu/wgpu](https://github.com/gogpu/wgpu) via build tags (ADR-038). Build with `-tags rust` and install wgpu-native: `go run github.com/go-webgpu/webgpu/cmd/setup@latest`
@@ -668,6 +668,64 @@ Native system window tabbing supported via `Config.WithTabbingMode(gogpu.Tabbing
 Input methods (IME) are supported through NSTextInputClient: marked text and commits reach the app while GPU renders the preedit.
 
 **Note:** macOS Cocoa requires UI operations on the main thread. GoGPU handles this automatically.
+
+### Android
+
+In progress: arm64, API 29 and later, Vulkan alone, built with cgo, the one platform that needs it. The program is a
+`-buildmode=c-shared` library that Android's `NativeActivity` loads, with an ordinary `func main()`:
+
+```bash
+GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="<NDK>/toolchains/llvm/prebuilt/<host>/bin/clang --target=aarch64-linux-android29"     go build -buildmode=c-shared -o libmain.so .
+```
+
+- **Bootstrap** — `ANativeActivity_onCreate` is gogpu's: it binds the activity's callbacks and, once per process, runs
+  `main.main` on a thread of its own, locked, never the Java main thread. When `main.main` returns, the activity is
+  finished and the process exits at its destruction. A recreated activity is bound again; `main.main` keeps running.
+- **The window** — one, filling the display: the activity's native window, `0x0` while Android holds none back. Its
+  scale is the configuration's density over 160; focus follows the activity's window focus, and the destruction of a
+  finishing activity is its close. `Close` finishes the activity.
+- **Hosts** — `gogpu.CurrentAndroidActivity` answers the Java VM, the activity object, the asset manager, the internal
+  data path and the API level, for JNI and the NDK.
+- **Surface format** — RGBA8Unorm: Android offers no BGRA8. Every platform's first surface takes the first of
+  BGRA8Unorm and RGBA8Unorm it offers, and `Window.SurfaceFormat` answers it, for hosts that build pipelines for it.
+- **Surface and lifecycle** — the window opens with no surface. `PumpEvents` makes it on the activity's native window
+  and calls `OnSurfaceAvailable`; when Android takes the native window back, it releases the surface, once the device
+  has finished with it, and calls `OnSurfaceDestroyed`, while Android waits, at most about 2 s, for that release.
+  `BeginFrame` answers `ok=false` meanwhile. A `PumpEvents` between `BeginFrame` and `EndFrame` leaves the frame's
+  surface to `EndFrame`, which presents the frame first, so a host's work recorded into it can still be submitted.
+  `onStop` and `onStart` move `App.Lifecycle` to `AppSuspended` and back to `AppRunning`, calling `OnSuspended` and
+  `OnResumed`, and `onLowMemory` calls `OnMemoryWarning`. These events are never dropped, however many others queue.
+- **Input** — touch, a stylus and a mouse are pointer events, read on an input thread of gogpu's: each finger its own
+  `PointerID`, the first down primary, positions and contact sizes in DIP, and a system gesture that takes the touch a
+  `PointerCancel` for every finger down. Back is `KeyBrowserBack`, always handled, so the system never finishes the
+  activity on its own: the app decides what back means. Every other key is the system's, the volume keys among them.
+- **Typed text** — `Window.ShowOnScreenKeyboard` and `HideOnScreenKeyboard` show and hide the keyboard. They need the
+  activity to be `org.gogpu.GoGPUActivity`: a `NativeActivity` with a hidden text field, without suggestions, that the
+  keyboard types into. Under a plain `NativeActivity`, `ShowOnScreenKeyboard` answers false. Each change to the field
+  reaches the window as if typed at the end of the app's own field: new text through `SetOnTextInput`, a rune at a
+  time, and deletions as `KeyBackspace` presses. So a word being composed arrives as it is typed, a correction as
+  backspaces and the new text, a backspace in the empty field as one press, and the keyboard's action key as
+  `KeyEnter`. Back while the keyboard shows closes it, and the app gets no back.
+
+  To use it, compile [`android/GoGPUActivity.java`](android/GoGPUActivity.java) with `javac` and `d8`, put the
+  `classes.dex` at the root of the APK, and name the class in the manifest's `<activity android:name>`, in place of
+  `android.app.NativeActivity`, with no `android:hasCode="false"` on `<application>`:
+
+  ```bash
+  GOGPU=$(go list -m -f '{{.Dir}}' github.com/gogpu/gogpu)
+  ANDROID_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
+  javac --release 11 -classpath "$ANDROID_JAR" -d build/classes "$GOGPU/android/GoGPUActivity.java"
+  "$ANDROID_HOME/build-tools/<version>/d8" --min-api 29 --lib "$ANDROID_JAR" --output build build/classes/org/gogpu/*.class
+  ```
+
+  A subclass of `GoGPUActivity`, named in the manifest in its place, keeps the keyboard.
+- **Insets** — `Window.Insets` answers what covers the window's edges, in DIP: the display cutout, the system bars
+  shown over the window, and the on-screen keyboard while it shows. `SetOnInsetsChange` tells when they change: as the
+  device turns, a bar shows or hides, or the keyboard opens or closes. A hidden bar covers nothing, nor do the gesture
+  zones, which take only a swipe from an edge. An app targeting API 35 draws under all of them on Android 15, which
+  lays every window out edge to edge. They come from `org.gogpu.GoGPUActivity`, packaged as above: under a plain
+  `NativeActivity`, as on every other platform, they are zero. Before API 30, which tells the bars and the keyboard
+  together, the keyboard is what reaches above the navigation bar.
 
 ---
 

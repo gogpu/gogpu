@@ -123,6 +123,7 @@ var selectors struct {
 	mainScreen   SEL
 	screens      SEL
 	visibleFrame SEL
+	screen       SEL // [NSWindow screen]: the screen most of the window is on
 
 	// NSEvent
 	eventWindow SEL // [NSEvent window] → NSWindow* (nil for window-less events)
@@ -174,6 +175,7 @@ var selectors struct {
 	hasPreciseScrollingDeltas   SEL
 	deltaX                      SEL
 	deltaY                      SEL
+	mouseLocation               SEL // NSEvent class method: cursor position on screen
 
 	// NSEvent - scroll gesture phases (macOS trackpad)
 	phase         SEL // NSEventPhase bitmask for active gesture
@@ -389,6 +391,7 @@ func initSelectors() {
 		selectors.mainScreen = RegisterSelector("mainScreen")
 		selectors.screens = RegisterSelector("screens")
 		selectors.visibleFrame = RegisterSelector("visibleFrame")
+		selectors.screen = RegisterSelector("screen")
 
 		// NSEvent
 		selectors.eventWindow = RegisterSelector("window")
@@ -440,6 +443,7 @@ func initSelectors() {
 		selectors.hasPreciseScrollingDeltas = RegisterSelector("hasPreciseScrollingDeltas")
 		selectors.deltaX = RegisterSelector("deltaX")
 		selectors.deltaY = RegisterSelector("deltaY")
+		selectors.mouseLocation = RegisterSelector("mouseLocation")
 
 		// NSEvent - scroll gesture phases (macOS trackpad)
 		selectors.phase = RegisterSelector("phase")

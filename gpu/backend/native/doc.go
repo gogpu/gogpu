@@ -6,6 +6,7 @@
 //   - Windows: DX12, Vulkan, GLES, software
 //   - Linux: Vulkan, GLES, software
 //   - macOS: Metal, software
+//   - Android: Vulkan
 //   - js/wasm: none, the browser provides navigator.gpu directly
 //
 // The renderer calls BackendInfo to get the display name and mask for the

@@ -2,6 +2,7 @@
 package platform
 
 import (
+	"errors"
 	"image"
 	"sync/atomic"
 
@@ -12,6 +13,10 @@ import (
 type WindowID uint32
 
 var nextWindowID atomic.Uint32
+
+// ErrCursorPositionUnsupported means the platform cannot move the cursor: on
+// Wayland while the pointer is not locked, and in the browser.
+var ErrCursorPositionUnsupported = errors.New("gogpu: setting the cursor position is unsupported")
 
 // NewWindowID allocates a new unique window ID.
 func NewWindowID() WindowID {
@@ -123,7 +128,54 @@ const (
 	EventIMECanceled
 	EventIMEDisabled
 	EventIMEDeleteSurrounding
+
+	// EventKeyboardLayoutChanged reports that the keyboard layout changed, or
+	// became known: KeyLabeler's labels may differ. It names no window, since
+	// the keyboard is shared.
+	EventKeyboardLayoutChanged
+
+	// EventMonitorChanged reports that what PlatformWindow.MonitorMetrics
+	// answers for the window changed: it moved to another monitor, the
+	// monitor's mode or scale changed, or the monitor became known.
+	EventMonitorChanged
+
+	// EventSurfaceCreated reports that the window has a native surface, which
+	// GetHandle answers: the app makes the window's GPU surface on it. Only a
+	// SurfaceAcknowledger platform sends it and EventSurfaceDestroyed.
+	EventSurfaceCreated
+
+	// EventSurfaceDestroyed reports that the window's native surface is being
+	// taken back: the app releases the window's GPU surface, then calls
+	// SurfaceAcknowledger.AcknowledgeSurfaceDestroyed.
+	EventSurfaceDestroyed
+
+	// EventSuspended reports that the application went to the background:
+	// Android's onStop. It names no window.
+	EventSuspended
+
+	// EventResumed reports that the application came back from the
+	// background: Android's onStart. It names no window.
+	EventResumed
+
+	// EventMemoryWarning reports that the system asks the application to free
+	// memory: Android's onLowMemory. It names no window.
+	EventMemoryWarning
+
+	// EventInsetsChanged reports that what InsetsProvider.Insets answers for
+	// the window changed.
+	EventInsetsChanged
 )
+
+// MonitorMetrics is what the monitor a window is on measures.
+type MonitorMetrics struct {
+	// Width and Height are the monitor's size in device pixels, the area
+	// fullscreen covers.
+	Width, Height int
+
+	// Scale is the monitor's own DPI scale factor: 1.0 standard, 2.0
+	// Retina/HiDPI.
+	Scale float64
+}
 
 // PrepareFrameResult contains per-frame surface state from the platform layer.
 // Returned by PrepareFrame to inform the renderer about scale/size changes.
@@ -291,6 +343,19 @@ type PlatformWindow interface {
 	// IsFullscreen returns true if the window is currently in fullscreen mode.
 	IsFullscreen() bool
 
+	// MonitorMetrics returns what the monitor the window is on measures: its
+	// size in device pixels, the size fullscreen would cover, and its own
+	// scale. ok is false when the platform cannot tell. EventMonitorChanged
+	// tells when the answer changes.
+	// On Windows: the monitor holding most of the window, its effective DPI.
+	// On macOS: the window's screen, its frame times its backing scale factor.
+	// On X11: the RandR 1.5 monitor holding most of the window, or without it
+	// the default screen, which spans every monitor of a multi-head desktop;
+	// the scale is the process-wide one.
+	// On Wayland: the output the window entered last, unknown before the first.
+	// On Browser: screen.width/height times devicePixelRatio.
+	MonitorMetrics() (MonitorMetrics, bool)
+
 	// SetHitTestCallback sets the callback for custom hit testing in frameless mode.
 	SetHitTestCallback(fn func(x, y float64) gpucontext.HitTestResult)
 
@@ -327,8 +392,16 @@ type PlatformWindow interface {
 	// SetCursorMode sets the cursor confinement/lock mode.
 	SetCursorMode(mode int)
 
-	// CursorMode returns the current cursor mode.
+	// CursorMode returns the cursor mode in force: Normal while the window
+	// lacks the focus or the system lacks the requested mode.
 	CursorMode() int
+
+	// SetCursorPosition moves the cursor to (x, y), in logical points from the
+	// content area's top-left, without a pointer event. While the cursor is
+	// Locked it stays parked and the point is where releasing the lock puts
+	// it; while Confined the point is clamped to the content area. It returns
+	// ErrCursorPositionUnsupported where the platform cannot move the cursor.
+	SetCursorPosition(x, y float64) error
 
 	// SetModalFrameCallback registers a callback for platform modal operations.
 	SetModalFrameCallback(fn func())
@@ -468,6 +541,46 @@ type LiveResizePhaser interface {
 	SetLiveResizePhaseHooks(start, end func())
 }
 
+// SurfaceAcknowledger is an optional interface for platforms whose windows'
+// native surfaces come and go while the windows are open, as Android's do. It
+// tells each with EventSurfaceCreated and EventSurfaceDestroyed, which, with
+// EventSuspended, EventResumed and EventMemoryWarning, it never drops. A window
+// opens with no GPU surface, made at its EventSurfaceCreated. The native
+// surface an EventSurfaceDestroyed names stays valid until the app, having
+// released the GPU surface on it, calls AcknowledgeSurfaceDestroyed, or the
+// platform's wait for it times out.
+type SurfaceAcknowledger interface {
+	AcknowledgeSurfaceDestroyed(window WindowID)
+}
+
+// OnScreenKeyboard is an optional interface for platform windows that can
+// show a keyboard on the screen, as Android's do: Window.ShowOnScreenKeyboard
+// says what arrives from it. Both may be called from any goroutine.
+type OnScreenKeyboard interface {
+	ShowOnScreenKeyboard() bool
+	HideOnScreenKeyboard()
+}
+
+// Insets are how far in from each edge of a window something covers it.
+type Insets struct {
+	Left, Top, Right, Bottom float64
+}
+
+// WindowInsets is what covers the edges of a window, in its logical pixels
+// (DIP): Window.Insets says what each part is.
+type WindowInsets struct {
+	DisplayCutout    Insets
+	SystemBars       Insets
+	OnScreenKeyboard Insets
+}
+
+// InsetsProvider is an optional interface for platform windows whose edges
+// the system can cover, as Android's are. EventInsetsChanged tells when what
+// Insets answers changes. Insets may be called from any goroutine.
+type InsetsProvider interface {
+	Insets() WindowInsets
+}
+
 // PlatScaleProvider is an optional interface for platforms that can report the
 // primary display DPI scale factor before a window is created. Callers use a
 // type assertion: if sp, ok := manager.(PlatScaleProvider); ok { ... }
@@ -476,6 +589,19 @@ type LiveResizePhaser interface {
 // which is available before NSApplication initialization (Flutter/GLFW pattern).
 type PlatScaleProvider interface {
 	ScaleFactor() float64
+}
+
+// KeyLabeler is an optional interface for platforms that can tell what the
+// current keyboard layout prints on a key. Platforms that can't simply don't
+// implement it; callers use a type assertion.
+type KeyLabeler interface {
+	// KeyLabel answers the character the current layout types on key, a
+	// physical key named by its US QWERTY position, unshifted: 'a' for KeyQ
+	// on a French layout. It answers 0 when the key types none or the layout
+	// isn't known yet. A key that types a control character, such as Enter,
+	// may answer it: App drops those. EventKeyboardLayoutChanged tells when
+	// the answers may change. Call it on the thread that pumps events.
+	KeyLabel(key gpucontext.Key) rune
 }
 
 // PlatMenuManager is an optional interface for platforms that support

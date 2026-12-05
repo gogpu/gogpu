@@ -7,7 +7,7 @@ import (
 
 	"github.com/gogpu/gogpu/internal/platform"
 	"github.com/gogpu/gpucontext"
-	"github.com/gogpu/wgpu"
+	"github.com/gogpu/gputypes"
 )
 
 // WindowID uniquely identifies a window within the application. Zero is invalid.
@@ -27,6 +27,7 @@ type PlatformWindowCloser interface {
 // is supported. Multi-window rendering will be enabled when platforms
 // implement PlatformManager.
 type Window struct {
+	app        *App
 	id         WindowID
 	platformID platform.WindowID // platform-native ID for event routing
 	config     Config
@@ -45,7 +46,15 @@ type Window struct {
 	onTextInput  func(string)
 	onPointer    func(gpucontext.PointerEvent)
 	onScroll     func(gpucontext.ScrollEvent)
-	visible      bool
+	onFocus      func(bool)
+	// onMonitorChange is called when what MonitorMetrics answers changes.
+	onMonitorChange func()
+	// onInsetsChange is called when what Insets answers changes.
+	onInsetsChange func()
+	visible         bool
+
+	// frameContext is reused by BeginFrame, so a frame allocates no Context.
+	frameContext Context
 }
 
 // ID returns the unique identifier for this window.
@@ -63,6 +72,25 @@ func (w *Window) SetOnDraw(fn func(*Context)) {
 // SetOnResize sets the per-window resize callback.
 func (w *Window) SetOnResize(fn func(int, int)) {
 	w.onResize = fn
+}
+
+// SetOnMonitorChange sets the callback called when what MonitorMetrics
+// answers for this window changes: the window moved to another monitor, the
+// monitor's mode or scale changed, or the monitor became known or unknown. It
+// is called on the thread that pumps events, inside the pump, as SetOnResize's
+// callback is. A window opens on a monitor without a call: read
+// MonitorMetrics once it is open.
+func (w *Window) SetOnMonitorChange(fn func()) {
+	w.onMonitorChange = fn
+}
+
+// SetOnInsetsChange sets the callback called when what Insets answers for
+// this window changes: on Android, as the device turns, a bar shows or hides,
+// or the on-screen keyboard opens or closes. It is called on the thread that
+// pumps events, inside the pump, as SetOnResize's callback is. A window opens
+// with its insets without a call: read Insets once it is open.
+func (w *Window) SetOnInsetsChange(fn func()) {
+	w.onInsetsChange = fn
 }
 
 // SetOnClose sets the close request callback.
@@ -120,6 +148,12 @@ func (w *Window) SetOnScroll(fn func(gpucontext.ScrollEvent)) {
 	w.onScroll = fn
 }
 
+// SetOnFocus sets the per-window focus callback: it receives true when this
+// window gains keyboard focus and false when it loses it.
+func (w *Window) SetOnFocus(fn func(focused bool)) {
+	w.onFocus = fn
+}
+
 // Close requests this window to close.
 func (w *Window) Close() {
 	if w.platWindow != nil {
@@ -127,7 +161,16 @@ func (w *Window) Close() {
 	}
 }
 
-// Size returns the logical window size in platform points (DIP).
+// Destroy closes the window at once, with its surface, on every system, the
+// first window included. Unlike Close, it asks no close callback; it reports
+// the window to OnAnyWindowClosed as a close does. A destroyed window cannot
+// be shown again; a second Destroy does nothing. Call it on the main thread.
+func (w *Window) Destroy() {
+	w.app.destroyWindow(w.id)
+}
+
+// Size returns the logical window size in platform points (DIP), 0x0 while
+// the window is minimized on Windows.
 func (w *Window) Size() (int, int) {
 	if w.platWindow != nil {
 		return w.platWindow.LogicalSize()
@@ -135,12 +178,25 @@ func (w *Window) Size() (int, int) {
 	return w.config.Width, w.config.Height
 }
 
-// PhysicalSize returns the GPU framebuffer size in device pixels.
+// PhysicalSize returns the GPU framebuffer size in device pixels, 0x0 while
+// the window is minimized on Windows.
 func (w *Window) PhysicalSize() (int, int) {
 	if w.platWindow != nil {
 		return w.platWindow.PhysicalSize()
 	}
 	return w.config.Width, w.config.Height
+}
+
+// SurfaceFormat returns the format of the window's surface, and of the
+// texture view each frame draws into: the first of BGRA8Unorm and
+// RGBA8Unorm the app's first surface offered, RGBA8Unorm on Android.
+// Undefined until the window's first surface is made: on Android, at the
+// PumpEvents that calls OnSurfaceAvailable.
+func (w *Window) SurfaceFormat() gputypes.TextureFormat {
+	if w.surface == nil {
+		return gputypes.TextureFormatUndefined
+	}
+	return w.surface.format
 }
 
 // Visible returns whether the window is currently visible and rendering.
@@ -177,6 +233,134 @@ func (w *Window) SetSize(width, height int) {
 	if w.platWindow != nil {
 		w.platWindow.RequestSize(width, height)
 	}
+}
+
+// The methods below act on this window, as their App versions act on the
+// primary window. On Wayland they act on the first window, the only one
+// Wayland supports.
+
+// SetFullscreen enters or exits fullscreen, as App.SetFullscreen describes.
+func (w *Window) SetFullscreen(fullscreen bool) {
+	if w.platWindow != nil {
+		w.platWindow.SetFullscreen(fullscreen)
+	}
+}
+
+// SetCursor sets the cursor shape shown while the cursor is over this
+// window's content area. Each window keeps its own shape.
+func (w *Window) SetCursor(cursor gpucontext.CursorShape) {
+	if w.platWindow != nil {
+		w.platWindow.SetCursor(int(cursor))
+	}
+}
+
+// SetCursorMode sets the cursor mode, as App.SetCursorMode describes.
+func (w *Window) SetCursorMode(mode gpucontext.CursorMode) {
+	if w.platWindow != nil {
+		w.platWindow.SetCursorMode(int(mode))
+	}
+}
+
+// CursorMode returns the cursor mode in force, as App.CursorMode does.
+func (w *Window) CursorMode() gpucontext.CursorMode {
+	if w.platWindow != nil {
+		return gpucontext.CursorMode(w.platWindow.CursorMode())
+	}
+	return gpucontext.CursorModeNormal
+}
+
+// SetCursorPosition moves the cursor to (x, y) in this window, as
+// App.SetCursorPosition describes. It returns ErrNotInitialized when the
+// window has no platform window.
+func (w *Window) SetCursorPosition(x, y float64) error {
+	if w.platWindow == nil {
+		return ErrNotInitialized
+	}
+	return w.platWindow.SetCursorPosition(x, y)
+}
+
+// ShowOnScreenKeyboard shows a keyboard on the screen, for a user with no
+// physical one, and answers whether the window has one to show: on Android, an
+// activity of org.gogpu.GoGPUActivity, and on no other platform. What is typed
+// on it arrives as this window's text input, a rune at a time, and its deletions
+// as KeyBackspace presses, as if the text were typed at the end of a field with
+// its caret there: a word the keyboard composes arrives as it is typed, and a
+// correction as backspaces and the new text. The keyboard's action key is a
+// KeyEnter press.
+func (w *Window) ShowOnScreenKeyboard() bool {
+	if keyboard, ok := w.platWindow.(platform.OnScreenKeyboard); ok {
+		return keyboard.ShowOnScreenKeyboard()
+	}
+	return false
+}
+
+// HideOnScreenKeyboard hides the keyboard ShowOnScreenKeyboard showed.
+func (w *Window) HideOnScreenKeyboard() {
+	if keyboard, ok := w.platWindow.(platform.OnScreenKeyboard); ok {
+		keyboard.HideOnScreenKeyboard()
+	}
+}
+
+// Insets returns what covers the window's edges, in DIP: the display's
+// cutout, the system bars shown over the window and the on-screen keyboard.
+// On Android they come from org.gogpu.GoGPUActivity, which the
+// ShowOnScreenKeyboard calls need too: under a plain NativeActivity, and on
+// every other platform, where nothing covers a window, they are zero, as they
+// are with no platform window. It may be called from any goroutine.
+// SetOnInsetsChange tells when the answer changes.
+func (w *Window) Insets() WindowInsets {
+	provider, ok := w.platWindow.(platform.InsetsProvider)
+	if !ok {
+		return WindowInsets{}
+	}
+	insets := provider.Insets()
+	return WindowInsets{
+		DisplayCutout:    Insets(insets.DisplayCutout),
+		SystemBars:       Insets(insets.SystemBars),
+		OnScreenKeyboard: Insets(insets.OnScreenKeyboard),
+	}
+}
+
+// ScaleFactor returns the DPI scale factor of the screen the window is on:
+// 1.0 is standard, 2.0 Retina/HiDPI. It is 1.0 when the window has no
+// platform window.
+func (w *Window) ScaleFactor() float64 {
+	if w.platWindow != nil {
+		return w.platWindow.ScaleFactor()
+	}
+	return 1.0
+}
+
+// MonitorSize returns the size in device pixels of the monitor the window is
+// on, the size fullscreen would cover, as App.MonitorSize does for the
+// primary window. ok is false when the window has no platform window or the
+// platform cannot tell.
+func (w *Window) MonitorSize() (width, height int, ok bool) {
+	width, height, _, ok = w.MonitorMetrics()
+	return width, height, ok
+}
+
+// MonitorMetrics returns what the monitor the window is on measures: its size
+// in device pixels, the size fullscreen would cover, and its own scale, 1.0
+// standard and 2.0 Retina/HiDPI, which may differ from the window's
+// ScaleFactor where the platform scales windows alike. ok is false when the
+// window has no platform window or the platform cannot tell.
+//
+// The monitor is the one holding most of the window on Windows and macOS,
+// and on X11 with RandR 1.5; without it, X11 answers the default screen,
+// which spans every monitor of a multi-head desktop. On Wayland it is the
+// output the window entered last, unknown until the compositor tells. X11's
+// scale is the process-wide one. SetOnMonitorChange tells when the answer
+// changes.
+func (w *Window) MonitorMetrics() (width, height int, scale float64, ok bool) {
+	if w.platWindow == nil {
+		return 0, 0, 0, false
+	}
+	metrics, ok := w.platWindow.MonitorMetrics()
+	if !ok {
+		return 0, 0, 0, false
+	}
+	return metrics.Width, metrics.Height, metrics.Scale, true
 }
 
 // WindowManager tracks all open windows in the application.
@@ -336,89 +520,24 @@ func (a *App) NewWindow(config Config) (*Window, error) {
 		return nil, fmt.Errorf("%w: NewWindow called before Run()", ErrNotInitialized)
 	}
 
-	// Create platform window via PlatformManager.
-	platWindow, err := a.manager.CreateWindow(platform.Config{
-		Title:       config.Title,
-		Width:       config.Width,
-		Height:      config.Height,
-		Resizable:   config.Resizable,
-		Fullscreen:  config.Fullscreen,
-		Frameless:   config.Frameless,
-		Transparent: config.Transparent,
-		UseDirectComposition: config.Transparent &&
-			a.config.GraphicsAPI == GraphicsAPIDX12,
-		TabbingMode:       int(config.TabbingMode),
-		TabbingIdentifier: config.TabbingIdentifier,
-	})
+	// Secondary windows: Immediate (ADR-010 VSync strategy).
+	w, err := a.openWindow(config, false)
 	if err != nil {
-		return nil, fmt.Errorf("gogpu: create window: %w", err)
+		return nil, err
 	}
-
-	// Create GPU surface for the new window on the render thread.
-	// GPU operations are thread-bound; surface creation must happen there.
-	var surface *wgpu.Surface
-	var surfaceErr error
-	a.renderLoop.RunOnRenderThreadVoid(func() {
-		displayHandle, windowHandle := platWindow.GetHandle()
-		surface, surfaceErr = a.renderer.instance.CreateSurface(displayHandle, windowHandle)
-	})
-	if surfaceErr != nil {
-		platWindow.Destroy()
-		return nil, fmt.Errorf("gogpu: create surface: %w", surfaceErr)
-	}
-
-	// Create RenderTarget for this window.
-	ws := &RenderTarget{
-		renderer:    a.renderer,
-		platWindow:  platWindow,
-		surface:     surface,
-		format:      a.renderer.surfaceFormat,
-		vsync:       false, // Secondary windows: Immediate (ADR-010 VSync strategy)
-		transparent: config.Transparent,
-		state:       SurfaceReady,
-	}
-
-	// Configure surface with initial dimensions on the render thread.
-	a.renderLoop.RunOnRenderThreadVoid(func() {
-		pw, ph := platWindow.PhysicalSize()
-		if pw > 0 && ph > 0 {
-			ws.width = uint32(pw)  //nolint:gosec // G115: validated positive above
-			ws.height = uint32(ph) //nolint:gosec // G115: validated positive above
-			if cfgErr := ws.configure(a.renderer.device, a.renderer.adapter); cfgErr != nil {
-				slog.Warn("gogpu: failed to configure secondary surface", "err", cfgErr)
-			} else {
-				ws.state = SurfaceConfigured
-			}
-		}
-	})
 
 	// Show the window now that the GPU surface is ready — mirrors the primary
 	// window path in app.go where Show() is called after GPU init.
-	platWindow.Show()
-
-	// Allocate internal ID
-	internalID := a.windowManager.allocate()
-
-	// Create Window and register in WindowManager.
-	w := &Window{
-		id:              internalID,
-		platformID:      platWindow.ID(),
-		config:          config,
-		surface:         ws,
-		platWindow:      platWindow,
-		headerAlignment: config.HeaderAlignment,
-		visible:         true,
-	}
-
-	applyHeaderAlignment(platWindow, config.HeaderAlignment)
-	a.windowManager.add(w)
+	w.Show()
 
 	// Install live-resize hook for macOS so this window re-renders during drag.
 	// Without it, AppKit stretches the last frame to fill the new window size.
-	// Mirrors the primary window hook in registerPrimaryWindow.
-	if lr, ok := platWindow.(platform.LiveResizeRenderer); ok {
+	// Mirrors the primary window hook in registerPrimaryWindow. A HostLoop
+	// installs none, so nothing draws inside its PumpEvents.
+	platWindow := w.platWindow
+	if lr, ok := platWindow.(platform.LiveResizeRenderer); ok && !a.hostLoopStarted {
 		capturedW := w
-		capturedWS := ws
+		capturedWS := w.surface
 		lr.SetLiveResizeHook(func() {
 			if a.renderLoop == nil {
 				return
@@ -426,7 +545,8 @@ func (a *App) NewWindow(config Config) (*Window, error) {
 			physW, physH := platWindow.PhysicalSize()
 			if physW > 0 && physH > 0 {
 				a.renderLoop.RunOnRenderThreadVoid(func() {
-					capturedWS.resize(physW, physH, a.renderer.device, a.renderer.adapter)
+					// The frame below tries a failed configure again and logs it.
+					_ = capturedWS.resize(physW, physH, a.renderer.device, a.renderer.adapter)
 				})
 			}
 			logW, logH := platWindow.LogicalSize()
@@ -463,12 +583,10 @@ func (a *App) WindowCount() int {
 	return a.windowManager.count()
 }
 
-// closeSecondaryWindow removes a secondary window and releases its GPU and
-// platform resources. The GPU surface is released on the render thread.
-// Does nothing if the window is the primary window (use Quit() instead).
-// closeWindow closes any window (primary or secondary) — destroys surface and platform window.
-// ADR-026: all windows are equal, no special "primary" treatment.
-func (a *App) closeSecondaryWindow(id WindowID) {
+// destroyWindow removes any window, the primary included, and releases its
+// GPU and platform resources. The GPU surface is released on the render
+// thread. Does nothing once the window is removed.
+func (a *App) destroyWindow(id WindowID) {
 	w := a.windowManager.get(id)
 	if w == nil {
 		return
@@ -497,7 +615,71 @@ func (a *App) closeSecondaryWindow(id WindowID) {
 
 	w.visible = false
 
+	if w == a.primaryWindow {
+		a.primaryWindow = nil
+		a.detachIMEWindow()
+		a.platWindow = nil
+		if a.renderer != nil {
+			a.renderer.primary = nil
+		}
+	}
+
 	if a.onAnyWindowClosed != nil {
 		a.onAnyWindowClosed(id)
 	}
+}
+
+// openWindow creates a hidden platform window with its surface, configured
+// when the window already reports a size, and registers it. vsync picks the
+// surface's present mode. A platform whose windows' surfaces come and go
+// tells the window's own with EventSurfaceCreated.
+func (a *App) openWindow(config Config, vsync bool) (*Window, error) {
+	// Create platform window via PlatformManager.
+	platWindow, err := a.manager.CreateWindow(platform.Config{
+		Title:       config.Title,
+		Width:       config.Width,
+		Height:      config.Height,
+		Resizable:   config.Resizable,
+		Fullscreen:  config.Fullscreen,
+		Frameless:   config.Frameless,
+		Transparent: config.Transparent,
+		UseDirectComposition: config.Transparent &&
+			a.config.GraphicsAPI == GraphicsAPIDX12,
+		TabbingMode:       int(config.TabbingMode),
+		TabbingIdentifier: config.TabbingIdentifier,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("gogpu: create window: %w", err)
+	}
+
+	ws := &RenderTarget{
+		renderer:    a.renderer,
+		platWindow:  platWindow,
+		vsync:       vsync,
+		transparent: config.Transparent,
+	}
+	if _, surfaceEvents := a.manager.(platform.SurfaceAcknowledger); !surfaceEvents {
+		if err := a.initWindowSurface(ws); err != nil {
+			platWindow.Destroy()
+			return nil, err
+		}
+	}
+
+	// Allocate internal ID
+	internalID := a.windowManager.allocate()
+
+	// Create Window and register in WindowManager.
+	w := &Window{
+		app:             a,
+		id:              internalID,
+		platformID:      platWindow.ID(),
+		config:          config,
+		surface:         ws,
+		platWindow:      platWindow,
+		headerAlignment: config.HeaderAlignment,
+	}
+
+	applyHeaderAlignment(platWindow, config.HeaderAlignment)
+	a.windowManager.add(w)
+	return w, nil
 }
