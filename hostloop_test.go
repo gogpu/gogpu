@@ -544,6 +544,113 @@ func TestHostLoop_ReplaceDeviceInsideAFrameFails(t *testing.T) {
 	}
 }
 
+// deviceLosses record a device loss in the renderer's loss handoff each way
+// the renderer records one: at a submit, which answers wgpu's typed loss; at
+// the device's health check after a submit that succeeded, which may answer
+// an error wgpu does not type; and when a window's surface fails to recover
+// maxSurfaceRecoverAttempts times in a row.
+var deviceLosses = []struct {
+	name   string
+	record func(window *Window)
+}{
+	{"submit", func(window *Window) {
+		window.surface.renderer.recordDeviceLost(fmt.Errorf("wgpu: submit: %w", wgpu.ErrDeviceLost))
+	}},
+	{"health check", func(window *Window) {
+		window.surface.renderer.recordDeviceLost(errors.New("dx12: device unhealthy"))
+	}},
+	{"surface escalation", func(window *Window) {
+		for range maxSurfaceRecoverAttempts {
+			window.surface.noteSurfaceLost(wgpu.ErrSurfaceLost)
+		}
+	}},
+}
+
+func TestHostLoop_BeginFrameAnswersTheDeviceLossTheRendererRecorded(t *testing.T) {
+	for _, loss := range deviceLosses {
+		t.Run(loss.name, func(t *testing.T) {
+			_, loop, window := startedHostLoop(t, &mockWindow{width: 800, height: 600})
+			defer loop.Stop()
+			loss.record(window)
+
+			for frame := range 2 {
+				context, ok, err := loop.BeginFrame(window)
+				if ok || context != nil {
+					t.Fatalf("BeginFrame %d with the device lost: got ok=true, want false", frame)
+				}
+				if !errors.Is(err, wgpu.ErrDeviceLost) || !errors.Is(err, ErrDeviceLost) {
+					t.Errorf("BeginFrame %d with the device lost: got error %v, want wgpu's ErrDeviceLost and gogpu's", frame, err)
+				}
+			}
+		})
+	}
+}
+
+func TestHostLoop_EndFrameAnswersTheDeviceLossRecordedInItsFrame(t *testing.T) {
+	for _, loss := range deviceLosses {
+		t.Run(loss.name, func(t *testing.T) {
+			_, loop, window := startedHostLoop(t, &mockWindow{width: 800, height: 600})
+			defer loop.Stop()
+			context, ok, err := loop.BeginFrame(window)
+			if !ok {
+				t.Fatalf("BeginFrame: got ok=false, error %v", err)
+			}
+			context.Clear(0.1, 0.2, 0.3, 1)
+			loss.record(window)
+
+			if err := loop.EndFrame(context); !errors.Is(err, wgpu.ErrDeviceLost) || !errors.Is(err, ErrDeviceLost) {
+				t.Errorf("EndFrame of a frame that lost the device: got error %v, want wgpu's ErrDeviceLost and gogpu's", err)
+			}
+		})
+	}
+}
+
+func TestHostLoop_ReplaceDeviceClearsTheDeviceLoss(t *testing.T) {
+	app, loop, window := startedHostLoop(t, &mockWindow{width: 2, height: 2})
+	defer loop.Stop()
+	var delivered []error
+	app.OnDeviceLost(func(err error) { delivered = append(delivered, err) })
+
+	for _, loss := range deviceLosses {
+		loss.record(window)
+		loop.PumpEvents()
+		if _, ok, err := loop.BeginFrame(window); ok || !errors.Is(err, wgpu.ErrDeviceLost) {
+			t.Fatalf("BeginFrame after the %s lost the device: got ok=%v, error %v; want false and wgpu.ErrDeviceLost", loss.name, ok, err)
+		}
+		if err := loop.ReplaceDevice(); err != nil {
+			t.Fatalf("ReplaceDevice after the %s lost the device: %v", loss.name, err)
+		}
+		drawFilledFrame(t, loop, window, 0, 255, 0)
+	}
+	if len(delivered) != len(deviceLosses) {
+		t.Errorf("OnDeviceLost fired %d times for %d losses, each after a ReplaceDevice: %v", len(delivered), len(deviceLosses), delivered)
+	}
+}
+
+func TestHostLoop_PumpEventsDeliversTheLossCallbacks(t *testing.T) {
+	app, loop, window := startedHostLoop(t, &mockWindow{width: 800, height: 600})
+	defer loop.Stop()
+	var surfaceErrs, deviceErrs []error
+	app.OnSurfaceLost(func(err error) { surfaceErrs = append(surfaceErrs, err) })
+	app.OnDeviceLost(func(err error) { deviceErrs = append(deviceErrs, err) })
+
+	window.surface.noteSurfaceLost(wgpu.ErrSurfaceLost)
+	loop.PumpEvents()
+	if len(surfaceErrs) != 1 || !errors.Is(surfaceErrs[0], ErrSurfaceLost) {
+		t.Errorf("OnSurfaceLost after a surface loss and a pump: got %v, want one ErrSurfaceLost", surfaceErrs)
+	}
+
+	deviceLosses[0].record(window)
+	loop.PumpEvents()
+	loop.PumpEvents()
+	if len(deviceErrs) != 1 || !errors.Is(deviceErrs[0], ErrDeviceLost) {
+		t.Errorf("OnDeviceLost after a device loss and two pumps: got %v, want one ErrDeviceLost", deviceErrs)
+	}
+	if len(surfaceErrs) != 1 {
+		t.Errorf("OnSurfaceLost fired %d times, want once", len(surfaceErrs))
+	}
+}
+
 func TestHostLoop_NewWindowBeforeStartFails(t *testing.T) {
 	loop := NewHostLoop(NewApp(DefaultConfig()))
 	if _, err := loop.NewWindow(DefaultConfig()); err == nil {
