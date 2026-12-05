@@ -7,7 +7,7 @@ import (
 	"log"
 	"time"
 
-	"github.com/dvoyni/gogpu"
+	"github.com/gogpu/gogpu"
 )
 
 func main() {

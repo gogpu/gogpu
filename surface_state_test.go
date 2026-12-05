@@ -6,8 +6,8 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/dvoyni/wgpu"
 	"github.com/gogpu/gputypes"
+	"github.com/gogpu/wgpu"
 )
 
 func TestSurfaceState_Constants(t *testing.T) {

@@ -5,9 +5,9 @@ import (
 	"log/slog"
 	"sync"
 
-	"github.com/dvoyni/gogpu/internal/platform"
-	"github.com/dvoyni/wgpu"
+	"github.com/gogpu/gogpu/internal/platform"
 	"github.com/gogpu/gpucontext"
+	"github.com/gogpu/wgpu"
 )
 
 // WindowID uniquely identifies a window within the application. Zero is invalid.

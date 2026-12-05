@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/dvoyni/gogpu"
+	"github.com/gogpu/gogpu"
 )
 
 func main() {

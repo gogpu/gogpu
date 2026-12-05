@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"github.com/dvoyni/gogpu"
+	"github.com/gogpu/gogpu"
 )
 
 func main() {

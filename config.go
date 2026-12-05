@@ -5,7 +5,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/dvoyni/gogpu/gpu/types"
+	"github.com/gogpu/gogpu/gpu/types"
 	"github.com/gogpu/gputypes"
 )
 

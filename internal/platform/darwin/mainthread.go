@@ -6,7 +6,7 @@ import (
 	"errors"
 	"sync"
 
-	"github.com/dvoyni/goffi/ffi"
+	"github.com/go-webgpu/goffi/ffi"
 )
 
 // ErrMainThreadDispatch reports that a Cocoa operation could not be queued on

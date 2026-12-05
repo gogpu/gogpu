@@ -7,8 +7,8 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/dvoyni/gogpu/internal/platform"
-	"github.com/dvoyni/wgpu"
+	"github.com/gogpu/gogpu/internal/platform"
+	"github.com/gogpu/wgpu"
 )
 
 // nopHandler silently discards all log records.

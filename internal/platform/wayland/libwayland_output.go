@@ -9,7 +9,7 @@ import (
 	"sync"
 	"unsafe"
 
-	"github.com/dvoyni/goffi/ffi"
+	"github.com/go-webgpu/goffi/ffi"
 )
 
 // wl_output is bound at version 2 at most: version 2 brings scale and done,

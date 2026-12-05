@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/dvoyni/gogpu/internal/platform"
+	"github.com/gogpu/gogpu/internal/platform"
 )
 
 const (

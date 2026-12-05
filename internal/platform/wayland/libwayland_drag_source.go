@@ -31,7 +31,7 @@ import (
 	"sync"
 	"unsafe"
 
-	"github.com/dvoyni/goffi/ffi"
+	"github.com/go-webgpu/goffi/ffi"
 )
 
 // dragSourceState tracks an active outgoing drag session.

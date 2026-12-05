@@ -12,9 +12,9 @@ import (
 	"runtime"
 	"unsafe"
 
-	"github.com/dvoyni/wgpu"
 	"github.com/gogpu/gpucontext"
 	"github.com/gogpu/gputypes"
+	"github.com/gogpu/wgpu"
 )
 
 // textureCleanupHandle holds the data needed to destroy a texture's GPU

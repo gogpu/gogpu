@@ -3,7 +3,7 @@ package gogpu
 import (
 	"testing"
 
-	"github.com/dvoyni/gogpu/internal/platform"
+	"github.com/gogpu/gogpu/internal/platform"
 )
 
 // mockWindowWithSizeMove wraps mockWindow and allows InSizeMove() to return true.

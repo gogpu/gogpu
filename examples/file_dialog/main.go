@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/dvoyni/gogpu"
+	"github.com/gogpu/gogpu"
 	"github.com/gogpu/gpucontext"
 )
 

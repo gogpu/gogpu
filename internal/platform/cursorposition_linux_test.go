@@ -6,7 +6,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/dvoyni/gogpu/internal/platform/wayland"
+	"github.com/gogpu/gogpu/internal/platform/wayland"
 )
 
 func TestWaylandSetCursorPositionUnlockedIsUnsupported(t *testing.T) {

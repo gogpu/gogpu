@@ -5,9 +5,9 @@ import (
 	"slices"
 	"testing"
 
-	gpu_types "github.com/dvoyni/gogpu/gpu/types"
-	"github.com/dvoyni/gogpu/input"
-	"github.com/dvoyni/gogpu/internal/platform"
+	gpu_types "github.com/gogpu/gogpu/gpu/types"
+	"github.com/gogpu/gogpu/input"
+	"github.com/gogpu/gogpu/internal/platform"
 	"github.com/gogpu/gpucontext"
 )
 

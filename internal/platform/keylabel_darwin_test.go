@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dvoyni/gogpu/internal/platform/darwin"
+	"github.com/gogpu/gogpu/internal/platform/darwin"
 	"github.com/gogpu/gpucontext"
 )
 

@@ -1,7 +1,7 @@
 package gogpu
 
 import (
-	"github.com/dvoyni/gogpu/internal/compositor"
+	"github.com/gogpu/gogpu/internal/compositor"
 	"github.com/gogpu/gpucontext"
 )
 

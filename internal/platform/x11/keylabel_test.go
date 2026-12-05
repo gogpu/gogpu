@@ -5,7 +5,7 @@ package x11
 import (
 	"testing"
 
-	xkbcommon "github.com/dvoyni/gogpu/internal/platform/xkb"
+	xkbcommon "github.com/gogpu/gogpu/internal/platform/xkb"
 	"github.com/gogpu/gpucontext"
 )
 

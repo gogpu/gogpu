@@ -3,7 +3,7 @@ package gogpu
 import (
 	"errors"
 
-	"github.com/dvoyni/gogpu/internal/platform"
+	"github.com/gogpu/gogpu/internal/platform"
 )
 
 // Sentinel errors of the root package. Error identity is part of the frozen

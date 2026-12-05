@@ -5,7 +5,7 @@ package darwin_test
 import (
 	"testing"
 
-	platformdarwin "github.com/dvoyni/gogpu/internal/platform/darwin"
+	platformdarwin "github.com/gogpu/gogpu/internal/platform/darwin"
 )
 
 // TestScreenMetricsAnswersTheWindowsScreen reads the screen a shown window is

@@ -8,7 +8,7 @@
 //
 //	import (
 //	    "log"
-//	    "github.com/dvoyni/gogpu"
+//	    "github.com/gogpu/gogpu"
 //	)
 //
 //	func main() {
@@ -32,7 +32,7 @@
 //
 //   - github.com/gogpu/gpucontext — opaque device, queue, and event contracts
 //   - github.com/gogpu/gputypes — WebGPU value types
-//   - github.com/dvoyni/wgpu — the pure-Go WebGPU implementation
+//   - github.com/gogpu/wgpu — the pure-Go WebGPU implementation
 //
 // Backend selection is provided by wgpu build tags. The default build uses
 // the pure-Go implementation; use -tags rust for the Rust FFI variant, or

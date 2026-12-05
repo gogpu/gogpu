@@ -12,8 +12,8 @@ import (
 	"unicode/utf8"
 	"unsafe"
 
-	"github.com/dvoyni/gogpu/internal/platform/darwin"
-	"github.com/dvoyni/gogpu/internal/platform/eventqueue"
+	"github.com/gogpu/gogpu/internal/platform/darwin"
+	"github.com/gogpu/gogpu/internal/platform/eventqueue"
 	"github.com/gogpu/gpucontext"
 )
 

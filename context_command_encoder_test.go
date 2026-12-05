@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/dvoyni/wgpu"
-	"github.com/dvoyni/wgpu/wgputest"
 	"github.com/gogpu/gputypes"
+	"github.com/gogpu/wgpu"
+	"github.com/gogpu/wgpu/wgputest"
 )
 
 type testContextHelper interface {

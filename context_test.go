@@ -3,10 +3,10 @@ package gogpu
 import (
 	"testing"
 
-	"github.com/dvoyni/gogpu/gmath"
-	"github.com/dvoyni/wgpu"
-	"github.com/dvoyni/wgpu/wgputest"
+	"github.com/gogpu/gogpu/gmath"
 	"github.com/gogpu/gputypes"
+	"github.com/gogpu/wgpu"
+	"github.com/gogpu/wgpu/wgputest"
 )
 
 // newTestWgpuDevice returns a *wgpu.Device backed by the noop backend.

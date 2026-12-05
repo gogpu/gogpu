@@ -23,7 +23,7 @@ import (
 	"sync"
 	"unsafe"
 
-	"github.com/dvoyni/goffi/ffi"
+	"github.com/go-webgpu/goffi/ffi"
 )
 
 // cWlMessage matches C struct wl_message on 64-bit Linux (24 bytes).

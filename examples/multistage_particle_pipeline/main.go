@@ -11,9 +11,9 @@ import (
 	"math/rand/v2"
 	"time"
 
-	"github.com/dvoyni/gogpu"
-	"github.com/dvoyni/wgpu"
+	"github.com/gogpu/gogpu"
 	"github.com/gogpu/gputypes"
+	"github.com/gogpu/wgpu"
 
 	_ "embed"
 )

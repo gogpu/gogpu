@@ -16,9 +16,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dvoyni/gogpu"
-	"github.com/dvoyni/gogpu/gmath"
-	"github.com/dvoyni/gogpu/input"
+	"github.com/gogpu/gogpu"
+	"github.com/gogpu/gogpu/gmath"
+	"github.com/gogpu/gogpu/input"
 )
 
 const (

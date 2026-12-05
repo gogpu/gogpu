@@ -1,7 +1,7 @@
 package gogpu
 
 import (
-	"github.com/dvoyni/gogpu/input"
+	"github.com/gogpu/gogpu/input"
 	"github.com/gogpu/gpucontext"
 )
 

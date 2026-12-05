@@ -5,7 +5,7 @@ package wayland
 import (
 	"testing"
 
-	"github.com/dvoyni/gogpu/internal/platform/xkb"
+	"github.com/gogpu/gogpu/internal/platform/xkb"
 )
 
 // TestXKBConstants verifies xkbcommon constant values match the C header.

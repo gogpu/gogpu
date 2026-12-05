@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dvoyni/gogpu/input"
-	"github.com/dvoyni/gogpu/internal/platform"
+	"github.com/gogpu/gogpu/input"
+	"github.com/gogpu/gogpu/internal/platform"
 	"github.com/gogpu/gpucontext"
 )
 

@@ -25,7 +25,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dvoyni/gogpu/internal/platform/x11"
+	"github.com/gogpu/gogpu/internal/platform/x11"
 	"github.com/gogpu/gpucontext"
 )
 

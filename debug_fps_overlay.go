@@ -1,7 +1,7 @@
 package gogpu
 
 import (
-	"github.com/dvoyni/gogpu/internal/compositor"
+	"github.com/gogpu/gogpu/internal/compositor"
 )
 
 // initFPSOverlayIfNeeded checks the GOGPU_DEBUG_FPS env var and

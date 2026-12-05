@@ -7,8 +7,8 @@ import (
 	"runtime"
 	"unsafe"
 
-	"github.com/dvoyni/goffi/ffi"
-	"github.com/dvoyni/goffi/types"
+	"github.com/go-webgpu/goffi/ffi"
+	"github.com/go-webgpu/goffi/types"
 )
 
 // objcSuper is the ABI shape expected by objc_msgSendSuper. The receiver is

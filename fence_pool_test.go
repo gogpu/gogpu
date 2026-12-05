@@ -4,8 +4,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/dvoyni/wgpu"
-	"github.com/dvoyni/wgpu/wgputest"
+	"github.com/gogpu/wgpu"
+	"github.com/gogpu/wgpu/wgputest"
 )
 
 // newTestDevice returns a *wgpu.Device backed by the noop backend. The

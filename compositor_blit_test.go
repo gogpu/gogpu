@@ -4,7 +4,7 @@ import (
 	"image"
 	"testing"
 
-	"github.com/dvoyni/gogpu/internal/compositor"
+	"github.com/gogpu/gogpu/internal/compositor"
 )
 
 func TestBlitResources_ReleaseBinding(t *testing.T) {

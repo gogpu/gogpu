@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dvoyni/gogpu/internal/platform/eventqueue"
-	"github.com/dvoyni/gogpu/internal/platform/wayland"
+	"github.com/gogpu/gogpu/internal/platform/eventqueue"
+	"github.com/gogpu/gogpu/internal/platform/wayland"
 )
 
 // newWaylandCursorTestWindow is a Wayland window whose application asked for

@@ -5,7 +5,7 @@ package darwin
 import (
 	"sync"
 
-	"github.com/dvoyni/goffi/ffi"
+	"github.com/go-webgpu/goffi/ffi"
 )
 
 var (

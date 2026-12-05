@@ -3,8 +3,8 @@ package gogpu
 import (
 	"testing"
 
-	"github.com/dvoyni/gogpu/input"
-	"github.com/dvoyni/gogpu/internal/platform"
+	"github.com/gogpu/gogpu/input"
+	"github.com/gogpu/gogpu/internal/platform"
 )
 
 // TestApp_FocusLossResetsInputState pins issue #571: the release of a key or

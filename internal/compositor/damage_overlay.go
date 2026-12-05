@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dvoyni/wgpu"
 	"github.com/gogpu/gpucontext"
 	"github.com/gogpu/gputypes"
+	"github.com/gogpu/wgpu"
 )
 
 // Compile-time interface check: DamageDebugOverlay must implement DebugOverlay.

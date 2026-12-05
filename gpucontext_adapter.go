@@ -3,9 +3,9 @@ package gogpu
 import (
 	"io"
 
-	"github.com/dvoyni/wgpu"
 	"github.com/gogpu/gpucontext"
 	"github.com/gogpu/gputypes"
+	"github.com/gogpu/wgpu"
 )
 
 // gpuContextAdapter bridges gogpu to gpucontext.DeviceProvider interface.

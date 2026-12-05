@@ -4,7 +4,7 @@ import (
 	"math"
 	"sync"
 
-	"github.com/dvoyni/wgpu"
+	"github.com/gogpu/wgpu"
 )
 
 // submissionTracker tracks GPU submissions for non-blocking resource recycling.

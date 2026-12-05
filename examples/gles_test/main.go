@@ -7,8 +7,8 @@ package main
 import (
 	"log"
 
-	"github.com/dvoyni/gogpu"
-	"github.com/dvoyni/gogpu/gmath"
+	"github.com/gogpu/gogpu"
+	"github.com/gogpu/gogpu/gmath"
 )
 
 func main() {

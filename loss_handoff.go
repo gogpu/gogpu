@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"sync/atomic"
 
-	"github.com/dvoyni/wgpu"
+	"github.com/gogpu/wgpu"
 )
 
 // maxSurfaceRecoverAttempts is the number of consecutive surface-loss episodes

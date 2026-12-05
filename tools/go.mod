@@ -1,4 +1,4 @@
-module github.com/dvoyni/gogpu/tools
+module github.com/gogpu/gogpu/tools
 
 go 1.25.0
 

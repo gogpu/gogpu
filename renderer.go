@@ -15,13 +15,13 @@ import (
 	"sync/atomic"
 	"unsafe"
 
-	"github.com/dvoyni/gogpu/gpu/backend/native"
-	"github.com/dvoyni/gogpu/gpu/types"
-	"github.com/dvoyni/gogpu/internal/compositor"
-	"github.com/dvoyni/gogpu/internal/platform"
-	"github.com/dvoyni/wgpu"
+	"github.com/gogpu/gogpu/gpu/backend/native"
+	"github.com/gogpu/gogpu/gpu/types"
+	"github.com/gogpu/gogpu/internal/compositor"
+	"github.com/gogpu/gogpu/internal/platform"
 	"github.com/gogpu/gpucontext"
 	"github.com/gogpu/gputypes"
+	"github.com/gogpu/wgpu"
 )
 
 const (

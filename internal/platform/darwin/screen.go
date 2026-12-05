@@ -6,7 +6,7 @@ import (
 	"errors"
 	"sync"
 
-	"github.com/dvoyni/goffi/ffi"
+	"github.com/go-webgpu/goffi/ffi"
 )
 
 // ScreenParametersObserver is a registration of

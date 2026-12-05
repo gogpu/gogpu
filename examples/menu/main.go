@@ -3,7 +3,7 @@ package main
 import (
 	"log"
 
-	"github.com/dvoyni/gogpu"
+	"github.com/gogpu/gogpu"
 )
 
 func main() {

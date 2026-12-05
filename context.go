@@ -5,11 +5,11 @@ import (
 	"log/slog"
 	"unsafe"
 
-	"github.com/dvoyni/gogpu/gmath"
-	"github.com/dvoyni/gogpu/internal/compositor"
-	"github.com/dvoyni/wgpu"
+	"github.com/gogpu/gogpu/gmath"
+	"github.com/gogpu/gogpu/internal/compositor"
 	"github.com/gogpu/gpucontext"
 	"github.com/gogpu/gputypes"
+	"github.com/gogpu/wgpu"
 )
 
 // Context provides drawing operations for a single frame.

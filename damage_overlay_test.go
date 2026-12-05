@@ -3,7 +3,7 @@ package gogpu
 import (
 	"testing"
 
-	"github.com/dvoyni/gogpu/internal/compositor"
+	"github.com/gogpu/gogpu/internal/compositor"
 )
 
 // --- ADR-067 composition texture lifecycle tests ---

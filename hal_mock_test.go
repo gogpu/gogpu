@@ -1,8 +1,8 @@
 package gogpu
 
 import (
-	"github.com/dvoyni/wgpu"
-	"github.com/dvoyni/wgpu/wgputest"
+	"github.com/gogpu/wgpu"
+	"github.com/gogpu/wgpu/wgputest"
 )
 
 // newMockWgpuTexture creates a *wgpu.Texture handle that is non-nil (passes

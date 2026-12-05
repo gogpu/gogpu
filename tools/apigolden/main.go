@@ -7,7 +7,7 @@
 //	       go -C tools run ./apigolden -goos js -goarch wasm -out apigolden/testdata/api_wasm.txt
 //
 // The module root is found by walking up from the working directory to the
-// go.mod whose module path is exactly github.com/dvoyni/gogpu. Loading runs with
+// go.mod whose module path is exactly github.com/gogpu/gogpu. Loading runs with
 // GOWORK=off so the golden describes the module, not a developer workspace.
 package main
 
@@ -21,7 +21,7 @@ import (
 	"strings"
 )
 
-const modulePath = "github.com/dvoyni/gogpu"
+const modulePath = "github.com/gogpu/gogpu"
 
 // Floors per build context. A context that is not listed is refused rather than
 // given a weak default: a new context must be declared deliberately, with the
@@ -68,7 +68,7 @@ type config struct {
 func main() {
 	var c config
 	var tags string
-	flag.StringVar(&c.root, "root", "", "module root (default: nearest parent go.mod for github.com/dvoyni/gogpu)")
+	flag.StringVar(&c.root, "root", "", "module root (default: nearest parent go.mod for github.com/gogpu/gogpu)")
 	flag.StringVar(&c.out, "out", "", "output file (default: stdout)")
 	flag.StringVar(&c.goos, "goos", "windows", "GOOS of the context")
 	flag.StringVar(&c.goarch, "goarch", "amd64", "GOARCH of the context")
@@ -127,7 +127,7 @@ func fatal(format string, args ...any) {
 
 // findModuleRoot walks up from the working directory to the go.mod whose module
 // path is exactly the one this tool describes. It deliberately skips the tools
-// module (github.com/dvoyni/gogpu/tools) that sits below it.
+// module (github.com/gogpu/gogpu/tools) that sits below it.
 func findModuleRoot() (string, error) {
 	dir, err := os.Getwd()
 	if err != nil {

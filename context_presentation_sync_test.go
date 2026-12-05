@@ -3,10 +3,10 @@ package gogpu
 import (
 	"testing"
 
-	"github.com/dvoyni/gogpu/internal/compositor"
-	"github.com/dvoyni/gogpu/internal/platform"
-	"github.com/dvoyni/wgpu"
+	"github.com/gogpu/gogpu/internal/compositor"
+	"github.com/gogpu/gogpu/internal/platform"
 	"github.com/gogpu/gputypes"
+	"github.com/gogpu/wgpu"
 )
 
 type countingFrameWindow struct {

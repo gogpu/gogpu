@@ -5,7 +5,7 @@ package platform
 import (
 	"testing"
 
-	"github.com/dvoyni/gogpu/internal/platform/darwin"
+	"github.com/gogpu/gogpu/internal/platform/darwin"
 )
 
 // fakeCursorSystem records what darwinCursor asks of macOS. Coordinates are
