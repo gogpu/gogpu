@@ -171,6 +171,11 @@ func (loop *HostLoop) ReplaceDevice() error {
 // RGBA8Unorm it offered (Window.SurfaceFormat): a window whose surface does not
 // offer that format answers an error.
 //
+// On Android the window opens with no surface: PumpEvents makes it once the
+// activity has a native window, calling OnSurfaceAvailable, releases it when
+// the native window goes, calling OnSurfaceDestroyed, and makes it again on
+// the next.
+//
 // It must be called after RequestDevice, on Start's thread. A window closed by the
 // user, or by Window.Close, is destroyed with its surface as App.NewWindow's
 // windows are.
@@ -190,6 +195,13 @@ func (loop *HostLoop) NewWindow(config Config) (*Window, error) {
 // resize calls the window's OnResize, and its surface takes the new size at
 // the window's next BeginFrame. A close destroys the window with its surface.
 // It ends the gesture frame.
+//
+// On Android it also makes and releases the window's surface as the native
+// window comes and goes, calling OnSurfaceAvailable and OnSurfaceDestroyed,
+// and moves App.Lifecycle as the activity stops and starts again, calling
+// OnSuspended and OnResumed, and calls OnMemoryWarning. Android waits for a
+// native window's destruction until PumpEvents has released the surface on it,
+// at most about 2 s, so a host pumps on every tick, suspended or not.
 //
 // It never runs onUpdate or draws, and returns once the queue is empty. It
 // waits only while the user drags a move or resize (see HostLoop). A pump
@@ -236,7 +248,8 @@ func (loop *HostLoop) ConsumeRedrawRequest() bool {
 // unchanged size.
 //
 // It returns ok=false and no error without acquiring when the window is nil,
-// hidden or reports a zero size, and without blocking when the window's
+// hidden, has no surface (on Android, while the activity has no native
+// window) or reports a zero size, and without blocking when the window's
 // compositor frame gate (Wayland) is closed. When the surface cannot be
 // configured at the window's size, or the acquire fails, it returns ok=false
 // and the error, which it does not log, typed as wgpu types it. A failed
@@ -268,7 +281,7 @@ func (loop *HostLoop) BeginFrame(window *Window) (*Context, bool, error) {
 	if loss := a.renderer.loss.deviceErr.Load(); loss != nil {
 		return nil, false, *loss
 	}
-	if window == nil || !window.visible || window.surface == nil {
+	if window == nil || !window.visible || window.surface == nil || window.surface.surface == nil {
 		return nil, false, nil
 	}
 	ws := window.surface

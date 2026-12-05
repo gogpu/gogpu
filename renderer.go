@@ -723,22 +723,28 @@ func resolvePresentMode(caps *wgpu.SurfaceCapabilities, vsync bool) gputypes.Pre
 // resolveAlphaMode selects the surface alpha compositing mode.
 // Transparent windows request CompositeAlphaModePremultiplied; if the
 // adapter does not advertise it (or capabilities are unavailable) the
-// surface falls back to Opaque, preserving pre-ADR-060 behavior.
+// surface falls back to opaque, preserving pre-ADR-060 behavior. An opaque
+// surface is Opaque, or Inherit where the surface offers Inherit and not
+// Opaque, as Android's Vulkan surfaces may: the native window's own opacity
+// decides.
 func resolveAlphaMode(caps *wgpu.SurfaceCapabilities, transparent bool) gputypes.CompositeAlphaMode {
-	if !transparent {
-		return gputypes.CompositeAlphaModeOpaque
-	}
 	if caps == nil {
-		slog.Debug("gogpu: no surface capabilities, using opaque alpha mode")
+		if transparent {
+			slog.Debug("gogpu: no surface capabilities, using opaque alpha mode")
+		}
 		return gputypes.CompositeAlphaModeOpaque
 	}
-	for _, mode := range caps.AlphaModes {
-		if mode == gputypes.CompositeAlphaModePremultiplied {
-			return mode
+	if transparent {
+		if slices.Contains(caps.AlphaModes, gputypes.CompositeAlphaModePremultiplied) {
+			return gputypes.CompositeAlphaModePremultiplied
 		}
+		slog.Debug("gogpu: premultiplied alpha unsupported, using opaque alpha mode",
+			"supported", caps.AlphaModes)
 	}
-	slog.Debug("gogpu: premultiplied alpha unsupported, using opaque alpha mode",
-		"supported", caps.AlphaModes)
+	if !slices.Contains(caps.AlphaModes, gputypes.CompositeAlphaModeOpaque) &&
+		slices.Contains(caps.AlphaModes, gputypes.CompositeAlphaModeInherit) {
+		return gputypes.CompositeAlphaModeInherit
+	}
 	return gputypes.CompositeAlphaModeOpaque
 }
 

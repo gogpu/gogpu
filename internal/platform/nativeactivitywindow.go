@@ -19,8 +19,9 @@ type nativeActivityWindow struct {
 func (w *nativeActivityWindow) ID() WindowID { return w.id }
 
 // GetHandle returns (0, ANativeWindow*) while the activity holds a native
-// window, and (0, 0) while it holds none. wgpu ignores the display handle on
-// Android.
+// window, or while the app has yet to acknowledge the release of its surface on
+// the one being destroyed, and (0, 0) otherwise. wgpu ignores the display
+// handle on Android.
 func (w *nativeActivityWindow) GetHandle() (instance, window uintptr) {
 	return 0, w.activity.handle()
 }

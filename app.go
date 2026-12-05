@@ -2,6 +2,7 @@ package gogpu
 
 import (
 	"io"
+	"log/slog"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -161,24 +162,29 @@ func (a *App) SetQuitOnLastWindowClosed(quit bool) *App {
 }
 
 // Lifecycle returns the current application lifecycle state (ADR-026).
-// Desktop apps are always AppRunning after Run() starts.
-// Mobile/web apps cycle through all states.
+// Desktop apps are always AppRunning after Run() starts. On Android a trip to
+// the background moves it through AppSuspending, while OnSuspended runs, to
+// AppSuspended, and the return through AppResuming, while OnResumed runs, to
+// AppRunning, as the events PumpEvents dispatches tell.
 func (a *App) Lifecycle() AppLifecycle {
 	return a.lifecycle
 }
 
 // OnSurfaceAvailable registers a callback invoked when the platform can
-// create GPU surfaces. On desktop this fires once during init. On mobile
-// it fires each time the native window becomes available (e.g. Android
-// ANativeWindow creation after resume).
+// create GPU surfaces. On desktop this fires once during init. On Android it
+// fires each time the window's surface is made on a new native window, the
+// first included, once the surface is made, from the events PumpEvents
+// dispatches.
 func (a *App) OnSurfaceAvailable(fn func()) *App {
 	a.onSurfaceAvailable = fn
 	return a
 }
 
 // OnSurfaceDestroyed registers a callback invoked when GPU surfaces must
-// be dropped immediately. On desktop this never fires. On mobile it fires
-// when the native window is being destroyed (e.g. Android onStop).
+// be dropped immediately. On desktop this never fires. On Android it fires
+// when the native window is being destroyed (onNativeWindowDestroyed), once
+// the window's surface was released, and the window draws nothing until
+// OnSurfaceAvailable.
 func (a *App) OnSurfaceDestroyed(fn func()) *App {
 	a.onSurfaceDestroyed = fn
 	return a
@@ -186,7 +192,8 @@ func (a *App) OnSurfaceDestroyed(fn func()) *App {
 
 // OnResumed registers a callback invoked when the app becomes visible
 // and interactive. On desktop this never fires. On mobile it maps to
-// Activity.onStart / UIApplication.didBecomeActive.
+// Activity.onStart / UIApplication.didBecomeActive, though not at the
+// launch's own start: it follows an OnSuspended.
 func (a *App) OnResumed(fn func()) *App {
 	a.onResumed = fn
 	return a
@@ -566,8 +573,9 @@ func (a *App) startRunLoop() {
 	a.running.Store(true)
 	a.lifecycle = AppRunning
 
-	// ADR-026: surface available on desktop = once at init.
-	if a.onSurfaceAvailable != nil {
+	// ADR-026: surface available on desktop = once at init. A platform whose
+	// windows' surfaces come and go tells each.
+	if _, surfaceEvents := a.manager.(platform.SurfaceAcknowledger); !surfaceEvents && a.onSurfaceAvailable != nil {
 		a.onSurfaceAvailable()
 	}
 	a.lastFrame = time.Now()
@@ -1028,6 +1036,9 @@ func (a *App) classifyEvent(event *platform.Event, lastResize *platform.Event, s
 		a.dispatchKeyboardLayoutChanged()
 	case platform.EventMonitorChanged:
 		a.dispatchMonitorChanged(event)
+	case platform.EventSurfaceCreated, platform.EventSurfaceDestroyed, platform.EventSuspended,
+		platform.EventResumed, platform.EventMemoryWarning:
+		a.dispatchLifecycleEvent(event)
 	case platform.EventDragDrop:
 		if a.onFileDrop != nil {
 			a.onFileDrop(event.DragPaths, event.DragX, event.DragY)
@@ -2159,6 +2170,101 @@ func (a *App) updateMouseStateFromPointer(ev gpucontext.PointerEvent) {
 		a.inputState.Mouse().SetButton(button, true)
 	case gpucontext.PointerUp:
 		a.inputState.Mouse().SetButton(button, false)
+	}
+}
+
+// dispatchLifecycleEvent handles the events of a platform whose windows'
+// surfaces come and go, and of the application's trips to the background: it
+// makes and releases the window's surface, moves the lifecycle and calls the
+// callbacks registered for them.
+func (a *App) dispatchLifecycleEvent(event *platform.Event) {
+	switch event.Type {
+	case platform.EventSurfaceCreated:
+		a.initWindowSurfaceFromEvent(event.WindowID)
+	case platform.EventSurfaceDestroyed:
+		a.destroyWindowSurfaceFromEvent(event.WindowID)
+	case platform.EventSuspended:
+		if a.lifecycle != AppRunning {
+			return
+		}
+		a.lifecycle = AppSuspending
+		if a.onSuspended != nil {
+			a.onSuspended()
+		}
+		a.lifecycle = AppSuspended
+	case platform.EventResumed:
+		if a.lifecycle != AppSuspended {
+			return
+		}
+		a.lifecycle = AppResuming
+		if a.onResumed != nil {
+			a.onResumed()
+		}
+		a.lifecycle = AppRunning
+		a.RequestRedraw()
+	case platform.EventMemoryWarning:
+		if a.onMemoryWarning != nil {
+			a.onMemoryWarning()
+		}
+	}
+}
+
+// initWindowSurface makes target's surface on its window, in the format the
+// renderer's first surface took from what it offered, and configures it when
+// the window reports a size, on the render thread: GPU operations are bound
+// to it.
+func (a *App) initWindowSurface(target *RenderTarget) error {
+	var err error
+	a.renderLoop.RunOnRenderThreadVoid(func() {
+		if err = a.renderer.createSurface(target); err != nil {
+			return
+		}
+		if err = a.renderer.takeSurfaceFormat(target); err != nil {
+			target.destroy()
+			return
+		}
+		if configureErr := a.renderer.configureSurface(target); configureErr != nil {
+			slog.Warn("gogpu: failed to configure a window's surface", "err", configureErr)
+		}
+	})
+	return err
+}
+
+// initWindowSurfaceFromEvent makes the surface of the window an
+// EventSurfaceCreated names, which has none, calls OnSurfaceAvailable and
+// requests a frame. A surface that cannot be made is logged: the window draws
+// nothing until the next EventSurfaceCreated.
+func (a *App) initWindowSurfaceFromEvent(id platform.WindowID) {
+	w := a.windowManager.getByPlatformID(id)
+	if w == nil || w.surface == nil || w.surface.surface != nil {
+		return
+	}
+	if err := a.initWindowSurface(w.surface); err != nil {
+		slog.Warn("gogpu: failed to make a window's surface on its new native window", "err", err)
+		return
+	}
+	if a.onSurfaceAvailable != nil {
+		a.onSurfaceAvailable()
+	}
+	a.RequestRedraw()
+}
+
+// destroyWindowSurfaceFromEvent releases the surface of the window an
+// EventSurfaceDestroyed names, once the device has finished its work, calls
+// OnSurfaceDestroyed, and acknowledges the release to the platform, which
+// waits for it, whether the window had a surface or not.
+func (a *App) destroyWindowSurfaceFromEvent(id platform.WindowID) {
+	if w := a.windowManager.getByPlatformID(id); w != nil && w.surface != nil && w.surface.surface != nil {
+		a.renderLoop.RunOnRenderThreadVoid(func() {
+			a.renderer.WaitForGPU()
+			w.surface.destroy()
+		})
+		if a.onSurfaceDestroyed != nil {
+			a.onSurfaceDestroyed()
+		}
+	}
+	if acknowledger, ok := a.manager.(platform.SurfaceAcknowledger); ok {
+		acknowledger.AcknowledgeSurfaceDestroyed(id)
 	}
 }
 

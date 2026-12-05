@@ -53,7 +53,9 @@ static int32_t isFinishing(ANativeActivity* activity) {
 	return finishing == JNI_TRUE;
 }
 
-static void onStart(ANativeActivity* activity) {}
+static void onStart(ANativeActivity* activity) {
+	gogpuActivityStarted();
+}
 
 static void onResume(ANativeActivity* activity) {}
 
@@ -64,7 +66,9 @@ static void* onSaveInstanceState(ANativeActivity* activity, size_t* outSize) {
 
 static void onPause(ANativeActivity* activity) {}
 
-static void onStop(ANativeActivity* activity) {}
+static void onStop(ANativeActivity* activity) {
+	gogpuActivityStopped();
+}
 
 static void onDestroy(ANativeActivity* activity) {
 	gogpuActivityDestroyed(isFinishing(activity));
@@ -93,8 +97,13 @@ static void onNativeWindowResized(ANativeActivity* activity, ANativeWindow* wind
 
 static void onNativeWindowRedrawNeeded(ANativeActivity* activity, ANativeWindow* window) {}
 
+// onNativeWindowDestroyed returns once the app released its surface on the
+// window, or the Go side's wait for it timed out: nothing may touch the window
+// after it returns.
 static void onNativeWindowDestroyed(ANativeActivity* activity, ANativeWindow* window) {
-	gogpuNativeWindowDestroyed();
+	if (!gogpuNativeWindowDestroyed()) {
+		__android_log_print(ANDROID_LOG_WARN, "gogpu", "the app did not release its surface on the destroyed native window in time: releasing the window anyway");
+	}
 	heldWindow = NULL;
 	ANativeWindow_release(window);
 }
@@ -134,7 +143,9 @@ static void onConfigurationChanged(ANativeActivity* activity) {
 	reportWindowSize();
 }
 
-static void onLowMemory(ANativeActivity* activity) {}
+static void onLowMemory(ANativeActivity* activity) {
+	gogpuLowMemory();
+}
 
 JNIEXPORT void ANativeActivity_onCreate(ANativeActivity* activity, void* savedState, size_t savedStateSize) {
 	ANativeActivityCallbacks* callbacks = activity->callbacks;

@@ -4,6 +4,9 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
+
+	"github.com/gogpu/gogpu/internal/platform/eventqueue"
 )
 
 // A moto g06's display: 1640x720 pixels at 280 dpi, scale 1.75.
@@ -105,6 +108,7 @@ func TestNativeActivityWindowWaitsForItsNativeWindow(t *testing.T) {
 	}
 	id := window.ID()
 	want := []Event{
+		{Type: EventSurfaceCreated, WindowID: id},
 		{Type: EventResize, WindowID: id, Width: testLogicalWidth, Height: 411, PhysicalWidth: testWidth, PhysicalHeight: testHeight},
 		{Type: EventMonitorChanged, WindowID: id},
 	}
@@ -162,6 +166,7 @@ func TestNativeActivityDensityChangeRescales(t *testing.T) {
 	}
 	id := window.ID()
 	want := []Event{
+		{Type: EventSurfaceCreated, WindowID: id},
 		{Type: EventScaleChanged, WindowID: id, ScaleFactor: 2, Width: 820, Height: 360},
 		{Type: EventResize, WindowID: id, Width: 820, Height: 360, PhysicalWidth: testWidth, PhysicalHeight: testHeight},
 		{Type: EventMonitorChanged, WindowID: id},
@@ -193,8 +198,9 @@ func TestNativeActivityQueuesNothingWithoutAWindow(t *testing.T) {
 	a.attachNativeWindow(testNativeWindow, testWidth, testHeight)
 	a.configure(320, false)
 	p, window := openTestPlatform(t, a)
-	if got := drain(p); len(got) != 0 {
-		t.Errorf("events before the window opened = %+v, want none", got)
+	want := []Event{{Type: EventSurfaceCreated, WindowID: window.ID()}}
+	if got := drain(p); !reflect.DeepEqual(got, want) {
+		t.Errorf("events = %+v, want only the surface of the native window held at the opening, %+v", got, want)
 	}
 	if w, h := window.LogicalSize(); w != 820 || h != 360 {
 		t.Errorf("LogicalSize = %dx%d, want what the activity told before it opened, 820x360", w, h)
@@ -314,5 +320,162 @@ func TestConvertDensityToScale(t *testing.T) {
 func TestCurrentActivityIsNoneOffAndroid(t *testing.T) {
 	if activity, ok := CurrentAndroidActivity(); ok {
 		t.Errorf("CurrentAndroidActivity = %+v off Android, want none", activity)
+	}
+}
+
+// detachInBackground starts detachNativeWindow as the Java main thread calls
+// it, and answers the channel its answer arrives on.
+func detachInBackground(a *nativeActivity) <-chan bool {
+	released := make(chan bool, 1)
+	go func() { released <- a.detachNativeWindow() }()
+	return released
+}
+
+// waitForEvent waits for p to queue an event of eventType and answers it,
+// popping the others before it.
+func waitForEvent(t *testing.T, p *nativeActivityPlatform, eventType EventType) Event {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if event := p.PollEvents(); event.Type == eventType {
+			return event
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("no event of type %v was queued", eventType)
+	return Event{}
+}
+
+func TestNativeActivityDestroyedNativeWindowWaitsForTheSurfaceRelease(t *testing.T) {
+	a, _ := newBoundActivity()
+	a.attachNativeWindow(testNativeWindow, testWidth, testHeight)
+	p, window := openTestPlatform(t, a)
+	drain(p) // the app pops the surface-created event and makes its surface
+
+	released := detachInBackground(a)
+	if event := waitForEvent(t, p, EventSurfaceDestroyed); event.WindowID != window.ID() {
+		t.Errorf("EventSurfaceDestroyed names window %v, want %v", event.WindowID, window.ID())
+	}
+	if _, handle := window.GetHandle(); handle != testNativeWindow {
+		t.Errorf("GetHandle before the release was acknowledged = %#x, want the leaving native window %#x", handle, testNativeWindow)
+	}
+	if w, h := window.PhysicalSize(); w != 0 || h != 0 {
+		t.Errorf("PhysicalSize of a leaving native window = %dx%d, want 0x0", w, h)
+	}
+	select {
+	case <-released:
+		t.Fatal("the destruction returned before the app released its surface")
+	case <-time.After(10 * time.Millisecond):
+	}
+
+	p.AcknowledgeSurfaceDestroyed(window.ID())
+
+	if !<-released {
+		t.Error("detachNativeWindow = false after the acknowledgement, want true")
+	}
+	if _, handle := window.GetHandle(); handle != 0 {
+		t.Errorf("GetHandle after the release = %#x, want 0", handle)
+	}
+}
+
+func TestNativeActivitySurfaceReleaseWaitIsBounded(t *testing.T) {
+	timeout := surfaceReleaseTimeout
+	surfaceReleaseTimeout = 10 * time.Millisecond
+	t.Cleanup(func() { surfaceReleaseTimeout = timeout })
+	a, _ := newBoundActivity()
+	a.attachNativeWindow(testNativeWindow, testWidth, testHeight)
+	p, window := openTestPlatform(t, a)
+	drain(p)
+
+	if a.detachNativeWindow() {
+		t.Error("detachNativeWindow = true with no acknowledgement, want false")
+	}
+	if _, handle := window.GetHandle(); handle != 0 {
+		t.Errorf("GetHandle after the wait timed out = %#x, want 0", handle)
+	}
+
+	// A late acknowledgement does not end the next wait.
+	p.AcknowledgeSurfaceDestroyed(window.ID())
+	a.attachNativeWindow(testNativeWindow, testWidth, testHeight)
+	drain(p)
+	if a.detachNativeWindow() {
+		t.Error("the late acknowledgement of the last wait ended the next")
+	}
+}
+
+func TestNativeActivityNativeWindowGoneBeforeItsSurfaceWasMadeWaitsForNothing(t *testing.T) {
+	a, _ := newBoundActivity()
+	a.attachNativeWindow(testNativeWindow, testWidth, testHeight)
+	p, window := openTestPlatform(t, a)
+
+	if !a.detachNativeWindow() {
+		t.Error("detachNativeWindow = false, want true: no surface was made")
+	}
+	for _, event := range drain(p) {
+		if event.Type == EventSurfaceCreated || event.Type == EventSurfaceDestroyed {
+			t.Errorf("queued %+v for a native window the app never made a surface on", event)
+		}
+	}
+	if _, handle := window.GetHandle(); handle != 0 {
+		t.Errorf("GetHandle = %#x, want 0", handle)
+	}
+}
+
+func TestNativeActivityDestroyedWindowEndsTheSurfaceReleaseWait(t *testing.T) {
+	a, _ := newBoundActivity()
+	a.attachNativeWindow(testNativeWindow, testWidth, testHeight)
+	p, window := openTestPlatform(t, a)
+	drain(p)
+
+	released := detachInBackground(a)
+	waitForEvent(t, p, EventSurfaceDestroyed)
+	window.Destroy()
+
+	if !<-released {
+		t.Error("detachNativeWindow = false once the window, with its surface, was destroyed, want true")
+	}
+}
+
+func TestNativeActivityLifecycleEventsAreNeverDropped(t *testing.T) {
+	a, _ := newBoundActivity()
+	a.reportLifecycle(EventResumed) // before the window opens
+	a.attachNativeWindow(testNativeWindow, testWidth, testHeight)
+	p, window := openTestPlatform(t, a)
+	a.reportLifecycle(EventSuspended)
+	for i := range eventqueue.DefaultCapacity + 10 {
+		a.resizeNativeWindow(100+i%2, 100)
+	}
+	a.reportLifecycle(EventMemoryWarning)
+
+	var lifecycle []Event
+	for _, event := range drain(p) {
+		if event.Type != EventResize && event.Type != EventMonitorChanged {
+			lifecycle = append(lifecycle, event)
+		}
+	}
+	id := window.ID()
+	want := []Event{
+		{Type: EventResumed},
+		{Type: EventSurfaceCreated, WindowID: id},
+		{Type: EventSuspended},
+		{Type: EventMemoryWarning},
+	}
+	if !reflect.DeepEqual(lifecycle, want) {
+		t.Errorf("surface and lifecycle events = %+v, want %+v", lifecycle, want)
+	}
+}
+
+func TestNativeActivityWaitReturnsOnALifecycleEvent(t *testing.T) {
+	a, _ := newBoundActivity()
+	a.reportLifecycle(EventSuspended)
+	returned := make(chan struct{})
+	go func() {
+		a.wait()
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("wait blocked with a lifecycle event queued")
 	}
 }

@@ -56,9 +56,30 @@ func gogpuNativeWindowResized(width, height C.int32_t) {
 	processActivity.resizeNativeWindow(int(width), int(height))
 }
 
+// gogpuNativeWindowDestroyed answers 0 when the app did not release its
+// surface on the native window in time: the bootstrap logs it.
+//
 //export gogpuNativeWindowDestroyed
-func gogpuNativeWindowDestroyed() {
-	processActivity.detachNativeWindow()
+func gogpuNativeWindowDestroyed() C.int32_t {
+	if processActivity.detachNativeWindow() {
+		return 1
+	}
+	return 0
+}
+
+//export gogpuActivityStarted
+func gogpuActivityStarted() {
+	processActivity.reportLifecycle(EventResumed)
+}
+
+//export gogpuActivityStopped
+func gogpuActivityStopped() {
+	processActivity.reportLifecycle(EventSuspended)
+}
+
+//export gogpuLowMemory
+func gogpuLowMemory() {
+	processActivity.reportLifecycle(EventMemoryWarning)
 }
 
 //export gogpuWindowFocusChanged

@@ -11,7 +11,9 @@ import (
 var errUnsupportedOnAndroid = errors.New("gogpu: unsupported on Android")
 
 // nativeActivityPlatform is the platform of an Android program a NativeActivity
-// started: its one window and its events come from the activity.
+// started: its one window and its events come from the activity. It is a
+// SurfaceAcknowledger: the window's native surface comes and goes with the
+// activity's native window.
 type nativeActivityPlatform struct {
 	activity *nativeActivity
 }
@@ -47,6 +49,12 @@ func (p *nativeActivityPlatform) WaitEvents() { p.activity.wait() }
 
 // WakeUp unblocks WaitEvents from any goroutine.
 func (p *nativeActivityPlatform) WakeUp() { p.activity.wakeUp() }
+
+// AcknowledgeSurfaceDestroyed lets the bootstrap release the native window
+// being destroyed: the app released its surface on it.
+func (p *nativeActivityPlatform) AcknowledgeSurfaceDestroyed(_ WindowID) {
+	p.activity.acknowledgeSurfaceDestroyed()
+}
 
 // ClipboardRead is unsupported.
 func (p *nativeActivityPlatform) ClipboardRead() (string, error) {

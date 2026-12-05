@@ -688,8 +688,13 @@ GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="<NDK>/toolchains/llvm/prebuilt/<host
   data path and the API level, for JNI and the NDK.
 - **Surface format** — RGBA8Unorm: Android offers no BGRA8. Every platform's first surface takes the first of
   BGRA8Unorm and RGBA8Unorm it offers, and `Window.SurfaceFormat` answers it, for hosts that build pipelines for it.
-- **Not yet** — a surface that follows the native window as it comes and goes, touch and the back key: input events
-  are finished unhandled, so the system keeps its own keys.
+- **Surface and lifecycle** — the window opens with no surface. `PumpEvents` makes it on the activity's native window
+  and calls `OnSurfaceAvailable`; when Android takes the native window back, it releases the surface, once the device
+  has finished with it, and calls `OnSurfaceDestroyed`, while Android waits, at most about 2 s, for that release.
+  `BeginFrame` answers `ok=false` meanwhile. `onStop` and `onStart` move `App.Lifecycle` to `AppSuspended` and back to
+  `AppRunning`, calling `OnSuspended` and `OnResumed`, and `onLowMemory` calls `OnMemoryWarning`. These events are
+  never dropped, however many others queue.
+- **Not yet** — touch and the back key: input events are finished unhandled, so the system keeps its own keys.
 
 ---
 

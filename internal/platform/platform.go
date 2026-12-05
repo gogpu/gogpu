@@ -138,6 +138,28 @@ const (
 	// answers for the window changed: it moved to another monitor, the
 	// monitor's mode or scale changed, or the monitor became known.
 	EventMonitorChanged
+
+	// EventSurfaceCreated reports that the window has a native surface, which
+	// GetHandle answers: the app makes the window's GPU surface on it. Only a
+	// SurfaceAcknowledger platform sends it and EventSurfaceDestroyed.
+	EventSurfaceCreated
+
+	// EventSurfaceDestroyed reports that the window's native surface is being
+	// taken back: the app releases the window's GPU surface, then calls
+	// SurfaceAcknowledger.AcknowledgeSurfaceDestroyed.
+	EventSurfaceDestroyed
+
+	// EventSuspended reports that the application went to the background:
+	// Android's onStop. It names no window.
+	EventSuspended
+
+	// EventResumed reports that the application came back from the
+	// background: Android's onStart. It names no window.
+	EventResumed
+
+	// EventMemoryWarning reports that the system asks the application to free
+	// memory: Android's onLowMemory. It names no window.
+	EventMemoryWarning
 )
 
 // MonitorMetrics is what the monitor a window is on measures.
@@ -513,6 +535,18 @@ type LiveResizeRenderer interface {
 // afterwards so normal rendering presents without main-thread coupling.
 type LiveResizePhaser interface {
 	SetLiveResizePhaseHooks(start, end func())
+}
+
+// SurfaceAcknowledger is an optional interface for platforms whose windows'
+// native surfaces come and go while the windows are open, as Android's do. It
+// tells each with EventSurfaceCreated and EventSurfaceDestroyed, which, with
+// EventSuspended, EventResumed and EventMemoryWarning, it never drops. A window
+// opens with no GPU surface, made at its EventSurfaceCreated. The native
+// surface an EventSurfaceDestroyed names stays valid until the app, having
+// released the GPU surface on it, calls AcknowledgeSurfaceDestroyed, or the
+// platform's wait for it times out.
+type SurfaceAcknowledger interface {
+	AcknowledgeSurfaceDestroyed(window WindowID)
 }
 
 // PlatScaleProvider is an optional interface for platforms that can report the

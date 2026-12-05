@@ -179,7 +179,8 @@ func (w *Window) PhysicalSize() (int, int) {
 // SurfaceFormat returns the format of the window's surface, and of the
 // texture view each frame draws into: the first of BGRA8Unorm and
 // RGBA8Unorm the app's first surface offered, RGBA8Unorm on Android.
-// Undefined while the window has no surface.
+// Undefined until the window's first surface is made: on Android, at the
+// PumpEvents that calls OnSurfaceAvailable.
 func (w *Window) SurfaceFormat() gputypes.TextureFormat {
 	if w.surface == nil {
 		return gputypes.TextureFormatUndefined
@@ -577,7 +578,8 @@ func (a *App) destroyWindow(id WindowID) {
 
 // openWindow creates a hidden platform window with its surface, configured
 // when the window already reports a size, and registers it. vsync picks the
-// surface's present mode.
+// surface's present mode. A platform whose windows' surfaces come and go
+// tells the window's own with EventSurfaceCreated.
 func (a *App) openWindow(config Config, vsync bool) (*Window, error) {
 	// Create platform window via PlatformManager.
 	platWindow, err := a.manager.CreateWindow(platform.Config{
@@ -597,43 +599,18 @@ func (a *App) openWindow(config Config, vsync bool) (*Window, error) {
 		return nil, fmt.Errorf("gogpu: create window: %w", err)
 	}
 
-	// Create GPU surface for the new window on the render thread.
-	// GPU operations are thread-bound; surface creation must happen there.
-	// Its format is the one the renderer's first surface took from what it
-	// offered.
 	ws := &RenderTarget{
 		renderer:    a.renderer,
 		platWindow:  platWindow,
 		vsync:       vsync,
 		transparent: config.Transparent,
 	}
-	var surfaceErr error
-	a.renderLoop.RunOnRenderThreadVoid(func() {
-		if surfaceErr = a.renderer.createSurface(ws); surfaceErr != nil {
-			return
+	if _, surfaceEvents := a.manager.(platform.SurfaceAcknowledger); !surfaceEvents {
+		if err := a.initWindowSurface(ws); err != nil {
+			platWindow.Destroy()
+			return nil, err
 		}
-		if surfaceErr = a.renderer.takeSurfaceFormat(ws); surfaceErr != nil {
-			ws.surface.Release()
-		}
-	})
-	if surfaceErr != nil {
-		platWindow.Destroy()
-		return nil, surfaceErr
 	}
-
-	// Configure surface with initial dimensions on the render thread.
-	a.renderLoop.RunOnRenderThreadVoid(func() {
-		pw, ph := platWindow.PhysicalSize()
-		if pw > 0 && ph > 0 {
-			ws.width = uint32(pw)  //nolint:gosec // G115: validated positive above
-			ws.height = uint32(ph) //nolint:gosec // G115: validated positive above
-			if cfgErr := ws.configure(a.renderer.device, a.renderer.adapter); cfgErr != nil {
-				slog.Warn("gogpu: failed to configure secondary surface", "err", cfgErr)
-			} else {
-				ws.state = SurfaceConfigured
-			}
-		}
-	})
 
 	// Allocate internal ID
 	internalID := a.windowManager.allocate()

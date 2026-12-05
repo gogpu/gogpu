@@ -283,6 +283,23 @@ func TestResolveAlphaMode_FallsBackToOpaque(t *testing.T) {
 	}
 }
 
+func TestResolveAlphaMode_InheritWhereOpaqueIsNotOffered(t *testing.T) {
+	inheritOnly := &wgpu.SurfaceCapabilities{
+		AlphaModes: []gputypes.CompositeAlphaMode{gputypes.CompositeAlphaModeInherit},
+	}
+	for _, transparent := range []bool{false, true} {
+		if got := resolveAlphaMode(inheritOnly, transparent); got != gputypes.CompositeAlphaModeInherit {
+			t.Errorf("resolveAlphaMode(inheritOnly, %v) = %v, want Inherit", transparent, got)
+		}
+	}
+	both := &wgpu.SurfaceCapabilities{
+		AlphaModes: []gputypes.CompositeAlphaMode{gputypes.CompositeAlphaModeInherit, gputypes.CompositeAlphaModeOpaque},
+	}
+	if got := resolveAlphaMode(both, false); got != gputypes.CompositeAlphaModeOpaque {
+		t.Errorf("resolveAlphaMode(both, false) = %v, want Opaque, offered", got)
+	}
+}
+
 // TestInitAdapterDevice_SurfaceHintFieldPassedThrough verifies that
 // initAdapterDevice constructs RequestAdapterOptions with the provided
 // surfaceHint. This is a compile-time proof that CompatibleSurface is set.

@@ -61,6 +61,14 @@ func (m *queuedEventManager) rewind() { m.nextEvent = 0 }
 func startedHostLoopWithNoWindow(t *testing.T, windows []platform.PlatformWindow, events ...platform.Event) (*App, *HostLoop, *queuedEventManager) {
 	t.Helper()
 	app, loop, manager := hostLoopOver(t, DefaultConfig().WithGraphicsAPI(types.GraphicsAPISoftware), windows, events...)
+	startWithDevice(t, loop)
+	return app, loop, manager
+}
+
+// startWithDevice starts loop and requests its device, failing the test when
+// either fails.
+func startWithDevice(t *testing.T, loop *HostLoop) {
+	t.Helper()
 	if err := loop.Start(); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -68,7 +76,6 @@ func startedHostLoopWithNoWindow(t *testing.T, windows []platform.PlatformWindow
 		loop.Stop()
 		t.Fatalf("RequestDevice: %v", err)
 	}
-	return app, loop, manager
 }
 
 // hostLoopOver returns a HostLoop, not started, over an app with config and a
@@ -77,15 +84,24 @@ func startedHostLoopWithNoWindow(t *testing.T, windows []platform.PlatformWindow
 // must be popped on the thread that pushed it.
 func hostLoopOver(t *testing.T, config Config, windows []platform.PlatformWindow, events ...platform.Event) (*App, *HostLoop, *queuedEventManager) {
 	t.Helper()
+	manager := &queuedEventManager{windows: windows, events: events}
+	app, loop := hostLoopOverManager(t, config, manager)
+	return app, loop, manager
+}
+
+// hostLoopOverManager returns a HostLoop, not started, over an app with config
+// and manager as its platform, locking the test to its OS thread as
+// hostLoopOver does.
+func hostLoopOverManager(t *testing.T, config Config, manager platform.PlatformManager) (*App, *HostLoop) {
+	t.Helper()
 	runtime.LockOSThread()
 	t.Cleanup(runtime.UnlockOSThread)
-	manager := &queuedEventManager{windows: windows, events: events}
 	oldManager := newPlatformManagerFn
 	newPlatformManagerFn = func() platform.PlatformManager { return manager }
 	t.Cleanup(func() { newPlatformManagerFn = oldManager })
 
 	app := NewApp(config)
-	return app, NewHostLoop(app), manager
+	return app, NewHostLoop(app)
 }
 
 // startedHostLoop starts a HostLoop on the software backend, then opens
