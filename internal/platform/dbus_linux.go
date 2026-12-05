@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux && !android
 
 // Minimal hand-written D-Bus session bus client.
 //

@@ -35,7 +35,7 @@ Built on [gogpu/wgpu](https://github.com/gogpu/wgpu) — the unified Go WebGPU p
 |----------|--------------|
 | **Backends** | Pure Go (default), Rust FFI (`-tags rust`), Browser WASM — via [gogpu/wgpu](https://github.com/gogpu/wgpu) |
 | **Graphics API** | Runtime selection: Vulkan, DX12, Metal, GLES, Software |
-| **Platforms** | Windows (Vulkan/DX12/GLES), Linux X11/Wayland (Vulkan/GLES), macOS (Metal), Browser/WASM (WebGPU) |
+| **Platforms** | Windows (Vulkan/DX12/GLES), Linux X11/Wayland (Vulkan/GLES), macOS (Metal), Browser/WASM (WebGPU), Android arm64 (Vulkan, in progress) |
 | **Rendering** | Event-driven three-state model (idle/animating/continuous), 0% CPU when idle (lazy acquire), zero-copy surface rendering, damage-aware presentation |
 | **Input Models** | Three coexisting models: callbacks (`EventSource`), state polling (`Input()`, Ebiten-style), SDL-style event queue (`PollInputEvent()`) |
 | **Text Input (IME)** | Windows (IMM32) and macOS (NSTextInputClient): composition start/update/end with preedit and UTF-8 cursor ranges, committed text, candidate-area placement; password and hidden content keep the system IME disabled; Linux X11/Wayland to follow (#331) |
@@ -629,7 +629,7 @@ Vulkan     DX12  Metal  GLES   Software
 | `window/` | Window configuration |
 | `input/` | Keyboard and mouse input |
 | `sound/` | Platform system sounds — 12 types: Click, Invoke, Focus, Navigate, Show/Hide, Alert, Error, Warning, Success (UWP parity) |
-| `internal/platform/` | Platform-specific windowing (Win32, Cocoa, X11, Wayland, Browser) |
+| `internal/platform/` | Platform-specific windowing (Win32, Cocoa, X11, Wayland, Browser, Android) |
 | `internal/thread/` | Multi-thread rendering (RenderLoop) |
 
 > **Rust backend:** Rust/wgpu-native selection lives inside [gogpu/wgpu](https://github.com/gogpu/wgpu) via build tags (ADR-038). Build with `-tags rust` and install wgpu-native: `go run github.com/go-webgpu/webgpu/cmd/setup@latest`
@@ -668,6 +668,26 @@ Native system window tabbing supported via `Config.WithTabbingMode(gogpu.Tabbing
 Input methods (IME) are supported through NSTextInputClient: marked text and commits reach the app while GPU renders the preedit.
 
 **Note:** macOS Cocoa requires UI operations on the main thread. GoGPU handles this automatically.
+
+### Android
+
+In progress: arm64, API 29 and later, Vulkan alone, built with cgo, the one platform that needs it. The program is a
+`-buildmode=c-shared` library that Android's `NativeActivity` loads, with an ordinary `func main()`:
+
+```bash
+GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="<NDK>/toolchains/llvm/prebuilt/<host>/bin/clang --target=aarch64-linux-android29"     go build -buildmode=c-shared -o libmain.so .
+```
+
+- **Bootstrap** — `ANativeActivity_onCreate` is gogpu's: it binds the activity's callbacks and, once per process, runs
+  `main.main` on a thread of its own, locked, never the Java main thread. When `main.main` returns, the activity is
+  finished and the process exits at its destruction. A recreated activity is bound again; `main.main` keeps running.
+- **The window** — one, filling the display: the activity's native window, `0x0` while Android holds none back. Its
+  scale is the configuration's density over 160; focus follows the activity's window focus, and the destruction of a
+  finishing activity is its close. `Close` finishes the activity.
+- **Hosts** — `gogpu.CurrentAndroidActivity` answers the Java VM, the activity object, the asset manager, the internal
+  data path and the API level, for JNI and the NDK.
+- **Not yet** — a surface that follows the native window as it comes and goes, a surface format Android offers (it
+  offers no BGRA8), touch and the back key: input events are finished unhandled, so the system keeps its own keys.
 
 ---
 

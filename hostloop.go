@@ -44,8 +44,10 @@ import (
 //	loop.Stop()
 //
 // Threads: every call must run on the thread that called Start, which must be
-// the OS main thread, locked with runtime.LockOSThread by the caller. This is
-// documented, not checked, as for Run. gogpu runs no render thread for a
+// the OS main thread, locked with runtime.LockOSThread by the caller. On
+// Android it is the thread the NativeActivity bootstrap runs main.main on,
+// which it locks, never the Java main thread. This is documented, not checked,
+// as for Run. gogpu runs no render thread for a
 // HostLoop: acquire and present happen on the caller's thread.
 //
 // Windows and macOS: a move or resize the user drags on Windows, and a live
