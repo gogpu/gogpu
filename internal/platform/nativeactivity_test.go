@@ -3,6 +3,7 @@ package platform
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -823,5 +824,72 @@ func TestNativeActivityWindowShowsAndHidesTheOnScreenKeyboard(t *testing.T) {
 	keyboard.HideOnScreenKeyboard()
 	if len(calls) != len(want) {
 		t.Fatalf("calls with no activity bound: %+v", calls[len(want):])
+	}
+}
+
+// The moto g06's insets in ROTATION_90, in pixels: the cutout's strip on the
+// left and the gesture navigation bar at the bottom.
+var testInsetsPixels = WindowInsets{
+	DisplayCutout: Insets{Left: 70},
+	SystemBars:    Insets{Bottom: 42},
+}
+
+func TestNativeActivityInsetsAreInDIPAndToldWhenTheyChange(t *testing.T) {
+	a, _ := newBoundActivity()
+	p, window := openTestPlatform(t, a)
+	drain(p)
+	provider, ok := window.(InsetsProvider)
+	if !ok {
+		t.Fatal("the window is no InsetsProvider")
+	}
+	if insets := provider.Insets(); insets != (WindowInsets{}) {
+		t.Fatalf("Insets before any were told = %+v, want zero", insets)
+	}
+
+	a.reportInsets(testInsetsPixels)
+	a.reportInsets(testInsetsPixels)
+	want := WindowInsets{DisplayCutout: Insets{Left: 40}, SystemBars: Insets{Bottom: 24}}
+	if insets := provider.Insets(); insets != want {
+		t.Errorf("Insets = %+v, want %+v, in DIP at scale 1.75", insets, want)
+	}
+	keyboardShown := testInsetsPixels
+	keyboardShown.OnScreenKeyboard = Insets{Bottom: 350}
+	a.reportInsets(keyboardShown)
+	if insets := provider.Insets(); insets.OnScreenKeyboard != (Insets{Bottom: 200}) {
+		t.Errorf("OnScreenKeyboard = %+v, want 200 DIP at the bottom", insets.OnScreenKeyboard)
+	}
+
+	changed := Event{Type: EventInsetsChanged, WindowID: window.ID()}
+	if got, want := drain(p), []Event{changed, changed}; !reflect.DeepEqual(got, want) {
+		t.Errorf("events = %+v, want one EventInsetsChanged per change: %+v", got, want)
+	}
+}
+
+func TestNativeActivityInsetsToldBeforeTheWindowOpensAreItsOwn(t *testing.T) {
+	a, _ := newBoundActivity()
+	a.reportInsets(testInsetsPixels)
+	p, window := openTestPlatform(t, a)
+
+	if insets := window.(InsetsProvider).Insets(); insets.DisplayCutout != (Insets{Left: 40}) {
+		t.Errorf("DisplayCutout = %+v, want the 40 DIP told before the window opened", insets.DisplayCutout)
+	}
+	if got := drain(p); len(got) != 0 {
+		t.Errorf("opening queued %+v, want the insets read without an event", got)
+	}
+}
+
+func TestNativeActivityDensityChangeRescalesTheInsets(t *testing.T) {
+	a, _ := newBoundActivity()
+	a.reportInsets(testInsetsPixels)
+	p, window := openTestPlatform(t, a)
+
+	a.configure(320, false)
+
+	if insets := window.(InsetsProvider).Insets(); insets.SystemBars != (Insets{Bottom: 21}) {
+		t.Errorf("SystemBars = %+v, want 21 DIP at scale 2", insets.SystemBars)
+	}
+	events := drain(p)
+	if !slices.ContainsFunc(events, func(event Event) bool { return event.Type == EventInsetsChanged }) {
+		t.Errorf("events = %+v, want EventInsetsChanged among them", events)
 	}
 }

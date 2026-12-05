@@ -1040,6 +1040,8 @@ func (a *App) classifyEvent(event *platform.Event, lastResize *platform.Event, s
 		a.dispatchKeyboardLayoutChanged()
 	case platform.EventMonitorChanged:
 		a.dispatchMonitorChanged(event)
+	case platform.EventInsetsChanged:
+		a.dispatchInsetsChanged(event)
 	case platform.EventSurfaceCreated, platform.EventSurfaceDestroyed, platform.EventSuspended,
 		platform.EventResumed, platform.EventMemoryWarning:
 		a.dispatchLifecycleEvent(event)
@@ -1057,6 +1059,14 @@ func (a *App) classifyEvent(event *platform.Event, lastResize *platform.Event, s
 func (a *App) dispatchMonitorChanged(event *platform.Event) {
 	if w := a.windowManager.getByPlatformID(event.WindowID); w != nil && w.onMonitorChange != nil {
 		w.onMonitorChange()
+	}
+}
+
+// dispatchInsetsChanged handles EventInsetsChanged from the platform: it
+// calls the insets change callback of the window the event names.
+func (a *App) dispatchInsetsChanged(event *platform.Event) {
+	if w := a.windowManager.getByPlatformID(event.WindowID); w != nil && w.onInsetsChange != nil {
+		w.onInsetsChange()
 	}
 }
 

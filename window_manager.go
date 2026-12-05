@@ -49,6 +49,8 @@ type Window struct {
 	onFocus      func(bool)
 	// onMonitorChange is called when what MonitorMetrics answers changes.
 	onMonitorChange func()
+	// onInsetsChange is called when what Insets answers changes.
+	onInsetsChange func()
 	visible         bool
 
 	// frameContext is reused by BeginFrame, so a frame allocates no Context.
@@ -80,6 +82,15 @@ func (w *Window) SetOnResize(fn func(int, int)) {
 // MonitorMetrics once it is open.
 func (w *Window) SetOnMonitorChange(fn func()) {
 	w.onMonitorChange = fn
+}
+
+// SetOnInsetsChange sets the callback called when what Insets answers for
+// this window changes: on Android, as the device turns, a bar shows or hides,
+// or the on-screen keyboard opens or closes. It is called on the thread that
+// pumps events, inside the pump, as SetOnResize's callback is. A window opens
+// with its insets without a call: read Insets once it is open.
+func (w *Window) SetOnInsetsChange(fn func()) {
+	w.onInsetsChange = fn
 }
 
 // SetOnClose sets the close request callback.
@@ -287,6 +298,26 @@ func (w *Window) ShowOnScreenKeyboard() bool {
 func (w *Window) HideOnScreenKeyboard() {
 	if keyboard, ok := w.platWindow.(platform.OnScreenKeyboard); ok {
 		keyboard.HideOnScreenKeyboard()
+	}
+}
+
+// Insets returns what covers the window's edges, in DIP: the display's
+// cutout, the system bars shown over the window and the on-screen keyboard.
+// On Android they come from org.gogpu.GoGPUActivity, which the
+// ShowOnScreenKeyboard calls need too: under a plain NativeActivity, and on
+// every other platform, where nothing covers a window, they are zero, as they
+// are with no platform window. It may be called from any goroutine.
+// SetOnInsetsChange tells when the answer changes.
+func (w *Window) Insets() WindowInsets {
+	provider, ok := w.platWindow.(platform.InsetsProvider)
+	if !ok {
+		return WindowInsets{}
+	}
+	insets := provider.Insets()
+	return WindowInsets{
+		DisplayCutout:    Insets(insets.DisplayCutout),
+		SystemBars:       Insets(insets.SystemBars),
+		OnScreenKeyboard: Insets(insets.OnScreenKeyboard),
 	}
 }
 

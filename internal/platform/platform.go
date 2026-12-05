@@ -160,6 +160,10 @@ const (
 	// EventMemoryWarning reports that the system asks the application to free
 	// memory: Android's onLowMemory. It names no window.
 	EventMemoryWarning
+
+	// EventInsetsChanged reports that what InsetsProvider.Insets answers for
+	// the window changed.
+	EventInsetsChanged
 )
 
 // MonitorMetrics is what the monitor a window is on measures.
@@ -555,6 +559,26 @@ type SurfaceAcknowledger interface {
 type OnScreenKeyboard interface {
 	ShowOnScreenKeyboard() bool
 	HideOnScreenKeyboard()
+}
+
+// Insets are how far in from each edge of a window something covers it.
+type Insets struct {
+	Left, Top, Right, Bottom float64
+}
+
+// WindowInsets is what covers the edges of a window, in its logical pixels
+// (DIP): Window.Insets says what each part is.
+type WindowInsets struct {
+	DisplayCutout    Insets
+	SystemBars       Insets
+	OnScreenKeyboard Insets
+}
+
+// InsetsProvider is an optional interface for platform windows whose edges
+// the system can cover, as Android's are. EventInsetsChanged tells when what
+// Insets answers changes. Insets may be called from any goroutine.
+type InsetsProvider interface {
+	Insets() WindowInsets
 }
 
 // PlatScaleProvider is an optional interface for platforms that can report the

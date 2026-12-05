@@ -105,6 +105,19 @@ func gogpuTextKeyPressed(keyCode C.int32_t) {
 	processActivity.reportTextKey(int32(keyCode))
 }
 
+// gogpuInsetsChanged takes the 12 insets GoGPUActivity.insetsChanged tells,
+// in pixels: the display cutout's left, top, right and bottom, then the
+// visible system bars', then the keyboard's.
+//
+//export gogpuInsetsChanged
+func gogpuInsetsChanged(values *C.int32_t) {
+	told := unsafe.Slice(values, 12)
+	side := func(first int) Insets {
+		return Insets{Left: float64(told[first]), Top: float64(told[first+1]), Right: float64(told[first+2]), Bottom: float64(told[first+3])}
+	}
+	processActivity.reportInsets(WindowInsets{DisplayCutout: side(0), SystemBars: side(4), OnScreenKeyboard: side(8)})
+}
+
 // gogpuStartProgram runs the program's main.main, at mainPC, on a goroutine
 // locked to its thread: the program thread, never the Java main thread. The
 // bootstrap calls it once per process. Once main.main returns, the activity is

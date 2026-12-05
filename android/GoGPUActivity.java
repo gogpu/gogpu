@@ -1,12 +1,16 @@
 package org.gogpu;
 
 import android.app.NativeActivity;
+import android.graphics.Insets;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
+import android.view.DisplayCutout;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
@@ -15,10 +19,11 @@ import android.widget.TextView;
 import java.nio.charset.StandardCharsets;
 
 /**
- * The NativeActivity of a gogpu program that takes typed text: it holds a
- * hidden text field the on-screen keyboard types into, and tells gogpu of
- * every change to it. Name it, or a subclass of it, in the manifest in place
- * of android.app.NativeActivity. gogpu's bootstrap registers its natives.
+ * The NativeActivity of a gogpu program that takes typed text and knows what
+ * covers its window: it holds a hidden text field the on-screen keyboard
+ * types into, and tells gogpu of every change to it and to the window's
+ * insets. Name it, or a subclass of it, in the manifest in place of
+ * android.app.NativeActivity. gogpu's bootstrap registers its natives.
  */
 public class GoGPUActivity extends NativeActivity {
     /** Tells gogpu that the field went from was to now, both UTF-8. */
@@ -26,6 +31,13 @@ public class GoGPUActivity extends NativeActivity {
 
     /** Tells gogpu of a key the field does not edit itself: del or enter. */
     private static native void keyPressed(int keyCode);
+
+    /**
+     * Tells gogpu what covers the window's edges, in pixels: the display
+     * cutout's left, top, right and bottom insets, then the visible system
+     * bars', then the keyboard's.
+     */
+    private static native void insetsChanged(int[] insets);
 
     /**
      * The hidden field: it never draws, since the program owns the window's
@@ -91,6 +103,13 @@ public class GoGPUActivity extends NativeActivity {
             }
         });
         addContentView(field, new FrameLayout.LayoutParams(1, 1));
+        getWindow().getDecorView().setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override
+            public WindowInsets onApplyWindowInsets(View view, WindowInsets insets) {
+                insetsChanged(readInsets(insets));
+                return view.onApplyWindowInsets(insets);
+            }
+        });
     }
 
     /** Empties and focuses the hidden field and shows the keyboard. Any thread may call it. */
@@ -120,5 +139,43 @@ public class GoGPUActivity extends NativeActivity {
                 keyboard.restartInput(field);
             }
         });
+    }
+
+    /**
+     * Answers the display cutout's, the visible system bars' and the
+     * keyboard's insets, four each, as insetsChanged takes them. Before API
+     * 30, which tells the bars and the keyboard together, the keyboard is what
+     * reaches above the stable bottom inset, the navigation bar's.
+     */
+    @SuppressWarnings("deprecation")
+    private static int[] readInsets(WindowInsets insets) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Insets cutout = insets.getInsets(WindowInsets.Type.displayCutout());
+            Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
+            Insets keyboard = insets.getInsets(WindowInsets.Type.ime());
+            return new int[] {
+                cutout.left, cutout.top, cutout.right, cutout.bottom,
+                bars.left, bars.top, bars.right, bars.bottom,
+                keyboard.left, keyboard.top, keyboard.right, keyboard.bottom,
+            };
+        }
+        int[] values = new int[12];
+        DisplayCutout cutout = insets.getDisplayCutout();
+        if (cutout != null) {
+            values[0] = cutout.getSafeInsetLeft();
+            values[1] = cutout.getSafeInsetTop();
+            values[2] = cutout.getSafeInsetRight();
+            values[3] = cutout.getSafeInsetBottom();
+        }
+        Insets barsAndKeyboard = insets.getSystemWindowInsets();
+        int barsBottom = Math.min(barsAndKeyboard.bottom, insets.getStableInsetBottom());
+        values[4] = barsAndKeyboard.left;
+        values[5] = barsAndKeyboard.top;
+        values[6] = barsAndKeyboard.right;
+        values[7] = barsBottom;
+        if (barsAndKeyboard.bottom > barsBottom) {
+            values[11] = barsAndKeyboard.bottom;
+        }
+        return values;
     }
 }

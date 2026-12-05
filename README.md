@@ -719,6 +719,13 @@ GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="<NDK>/toolchains/llvm/prebuilt/<host
   ```
 
   A subclass of `GoGPUActivity`, named in the manifest in its place, keeps the keyboard.
+- **Insets** — `Window.Insets` answers what covers the window's edges, in DIP: the display cutout, the system bars
+  shown over the window, and the on-screen keyboard while it shows. `SetOnInsetsChange` tells when they change: as the
+  device turns, a bar shows or hides, or the keyboard opens or closes. A hidden bar covers nothing, nor do the gesture
+  zones, which take only a swipe from an edge. An app targeting API 35 draws under all of them on Android 15, which
+  lays every window out edge to edge. They come from `org.gogpu.GoGPUActivity`, packaged as above: under a plain
+  `NativeActivity`, as on every other platform, they are zero. Before API 30, which tells the bars and the keyboard
+  together, the keyboard is what reaches above the navigation bar.
 
 ---
 

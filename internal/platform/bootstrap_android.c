@@ -4,7 +4,7 @@
 // on a goroutine of its own (gogpuStartProgram). Every callback runs on the Java
 // main thread and only tells the Go side, bootstrap_android.go, what changed.
 // So do the natives of org.gogpu.GoGPUActivity, android/GoGPUActivity.java,
-// which tell of its hidden text field.
+// which tell of its hidden text field and of the window's insets.
 
 #include <dlfcn.h>
 #include <jni.h>
@@ -70,14 +70,24 @@ static void textKeyPressed(JNIEnv* env, jclass class, jint keyCode) {
 	gogpuTextKeyPressed(keyCode);
 }
 
-// registerTextFieldNatives registers GoGPUActivity's natives, when the APK
+// insetsChanged is GoGPUActivity.insetsChanged: what covers the window's
+// edges, in pixels, the display cutout's left, top, right and bottom insets,
+// then the visible system bars', then the keyboard's.
+static void insetsChanged(JNIEnv* env, jclass class, jintArray insets) {
+	jint values[12] = {0};
+	(*env)->GetIntArrayRegion(env, insets, 0, 12, values);
+	gogpuInsetsChanged((int32_t*)values);
+}
+
+// registerGoGPUActivityNatives registers GoGPUActivity's natives, when the APK
 // holds the class. FindClass would look through the class loader of its
 // caller, NativeActivity's, which is the system's: the class is loaded through
 // the activity's own.
-static void registerTextFieldNatives(ANativeActivity* activity) {
+static void registerGoGPUActivityNatives(ANativeActivity* activity) {
 	static const JNINativeMethod natives[] = {
 		{"textChanged", "([B[B)V", (void*)textChanged},
 		{"keyPressed", "(I)V", (void*)textKeyPressed},
+		{"insetsChanged", "([I)V", (void*)insetsChanged},
 	};
 	JNIEnv* env = activity->env;
 	jclass activityClass = (*env)->GetObjectClass(env, activity->clazz);
@@ -86,12 +96,12 @@ static void registerTextFieldNatives(ANativeActivity* activity) {
 	jclass loaderClass = (*env)->GetObjectClass(env, loader);
 	jmethodID loadClass = (*env)->GetMethodID(env, loaderClass, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;");
 	jstring name = (*env)->NewStringUTF(env, "org.gogpu.GoGPUActivity");
-	jclass textFieldClass = (*env)->CallObjectMethod(env, loader, loadClass, name);
+	jclass goGPUActivityClass = (*env)->CallObjectMethod(env, loader, loadClass, name);
 	if ((*env)->ExceptionCheck(env)) {
 		(*env)->ExceptionClear(env); // a plain NativeActivity's APK, with no GoGPUActivity
 	} else {
-		(*env)->RegisterNatives(env, textFieldClass, natives, sizeof(natives) / sizeof(natives[0]));
-		(*env)->DeleteLocalRef(env, textFieldClass);
+		(*env)->RegisterNatives(env, goGPUActivityClass, natives, sizeof(natives) / sizeof(natives[0]));
+		(*env)->DeleteLocalRef(env, goGPUActivityClass);
 	}
 	(*env)->DeleteLocalRef(env, name);
 	(*env)->DeleteLocalRef(env, loaderClass);
@@ -233,7 +243,7 @@ JNIEXPORT void ANativeActivity_onCreate(ANativeActivity* activity, void* savedSt
 	callbacks->onConfigurationChanged = onConfigurationChanged;
 	callbacks->onLowMemory = onLowMemory;
 
-	registerTextFieldNatives(activity);
+	registerGoGPUActivityNatives(activity);
 
 	int32_t density;
 	int32_t nightMode;

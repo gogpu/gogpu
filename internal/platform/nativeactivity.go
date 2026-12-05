@@ -129,6 +129,10 @@ type nativeActivity struct {
 	nightMode bool
 	focused   bool
 
+	// insets is what covers the window's edges, in pixels, as GoGPUActivity
+	// last told: zero until it tells, and under a plain NativeActivity.
+	insets WindowInsets
+
 	// primaryPointer is the ID of the pointer down first, while
 	// hasPrimaryPointer: from a motion's first down until that pointer lifts or
 	// the motion is canceled.
@@ -367,6 +371,18 @@ func (a *nativeActivity) reportTextKey(keyCode int32) {
 	}
 }
 
+// reportInsets records what covers the window's edges, in pixels, and tells
+// the open window when it changed.
+func (a *nativeActivity) reportInsets(insets WindowInsets) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if insets == a.insets {
+		return
+	}
+	a.insets = insets
+	a.enqueue(Event{Type: EventInsetsChanged})
+}
+
 // showKeyboard shows or hides the on-screen keyboard of the bound activity,
 // and answers whether it has one: a GoGPUActivity, with its hidden text field.
 func (a *nativeActivity) showKeyboard(visible bool) bool {
@@ -549,6 +565,21 @@ func (a *nativeActivity) scale() float64 {
 	return convertDensityToScale(a.density)
 }
 
+// windowInsets answers what covers the window's edges, in DIP.
+func (a *nativeActivity) windowInsets() WindowInsets {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	scale := convertDensityToScale(a.density)
+	divide := func(insets Insets) Insets {
+		return Insets{Left: insets.Left / scale, Top: insets.Top / scale, Right: insets.Right / scale, Bottom: insets.Bottom / scale}
+	}
+	return WindowInsets{
+		DisplayCutout:    divide(a.insets.DisplayCutout),
+		SystemBars:       divide(a.insets.SystemBars),
+		OnScreenKeyboard: divide(a.insets.OnScreenKeyboard),
+	}
+}
+
 // monitorMetrics answers the display as the last native window measured it,
 // and false before the first.
 func (a *nativeActivity) monitorMetrics() (MonitorMetrics, bool) {
@@ -568,6 +599,9 @@ func (a *nativeActivity) configureLocked(density int, nightMode bool) {
 	a.enqueue(Event{Type: EventResize, Width: width, Height: height, PhysicalWidth: a.width, PhysicalHeight: a.height})
 	if a.monitor.record(a.monitorMetricsLocked()) {
 		a.enqueue(Event{Type: EventMonitorChanged})
+	}
+	if a.insets != (WindowInsets{}) {
+		a.enqueue(Event{Type: EventInsetsChanged})
 	}
 }
 
