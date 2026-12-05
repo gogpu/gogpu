@@ -19,13 +19,18 @@ import (
 
 // darwinWindow holds all per-window state for a macOS window.
 type darwinWindow struct {
-	window      *darwin.Window
-	surface     *darwin.Surface
-	config      Config
-	id          WindowID
-	shouldClose bool
-	events      *eventqueue.Queue[Event]
-	eventMu     sync.Mutex // guards pollEvents/WaitEvents coordination (not the queue itself)
+	window          *darwin.Window
+	surface         *darwin.Surface
+	config          Config
+	id              WindowID
+	shouldClose     bool
+	events          *eventqueue.Queue[Event]
+	eventMu         sync.Mutex // guards pollEvents/WaitEvents coordination (not the queue itself)
+	imeMu           sync.Mutex // guards AppKit NSTextInputClient state
+	imeDestroyed    bool       // native view/window has been torn down
+	ime             macIMEState
+	imeKey          macIMEKeyState  // guarded by imeMu; updated during interpretKeyEvents
+	imeConsumedKeys map[uint16]bool // accessed on the event thread
 
 	// Mouse state tracking
 	pointerX      float64
@@ -251,13 +256,31 @@ func (p *darwinPlatform) CreateWindow(config Config) (PlatformWindow, error) {
 			}
 			darwin.WakeEventLoop()
 		})
+
+		// AppKit invokes these callbacks on the main thread while routing a
+		// key event through NSTextInputClient. Keep the native bridge thin and
+		// convert Cocoa's UTF-16 ranges at the platform boundary.
+		darwin.SetViewTextInputHandler(contentView, darwin.TextInputHandler{
+			Command: w.handleMacIMECommand,
+			SetMarkedText: func(text darwin.ID, selectedLocation, selectedLength,
+				replacementLocation, replacementLength uintptr) {
+				w.handleMacSetMarkedText(text, selectedLocation, selectedLength,
+					replacementLocation, replacementLength)
+			},
+			InsertText: func(text darwin.ID, replacementLocation, replacementLength uintptr) bool {
+				return w.handleMacInsertText(text, replacementLocation, replacementLength)
+			},
+			UnmarkText: func() {
+				w.handleMacUnmarkText()
+			},
+		})
 	}
 
 	dw := &darwinPlatformWindow{
 		platform:         p,
 		id:               id,
 		window:           w.window,
-		state:            w,
+		owner:            w,
 		frameless:        config.Frameless,
 		fullscreenOnShow: config.Fullscreen,
 	}
@@ -387,7 +410,7 @@ type darwinPlatformWindow struct {
 	platform        *darwinPlatform
 	id              WindowID
 	window          *darwin.Window
-	state           *darwinWindow
+	owner           *darwinWindow
 	lastScale       float64
 	frameless       bool
 	hitTestCallback func(x, y float64) gpucontext.HitTestResult
@@ -534,17 +557,17 @@ func (dw *darwinPlatformWindow) SetCursor(cursorID int) {
 // from the mouse and reports relative motion in DeltaX/DeltaY; Confined keeps
 // it visible inside the content area. The mode is released while the window
 // is not key and taken again when it is.
-func (dw *darwinPlatformWindow) SetCursorMode(mode int) { dw.state.cursor.setMode(mode) }
+func (dw *darwinPlatformWindow) SetCursorMode(mode int) { dw.owner.cursor.setMode(mode) }
 
 // CursorMode returns the cursor mode in effect: Normal while the window is not
 // key, whatever was requested.
-func (dw *darwinPlatformWindow) CursorMode() int { return dw.state.cursor.mode() }
+func (dw *darwinPlatformWindow) CursorMode() int { return dw.owner.cursor.mode() }
 
 // SetCursorPosition moves the cursor to a point in the content area
 // (CGWarpMouseCursorPosition), which produces no mouse event. While Locked is
 // requested the point is where releasing the lock puts the cursor.
 func (dw *darwinPlatformWindow) SetCursorPosition(x, y float64) error {
-	dw.state.cursor.setPosition(x, y)
+	dw.owner.cursor.setPosition(x, y)
 	return nil
 }
 
@@ -730,15 +753,20 @@ func (dw *darwinPlatformWindow) Destroy() {
 	dw.window = nil
 }
 
-// destroy gives back a cursor the window holds and clears its drag handler,
-// then releases its surface and closes the window. A second destroy does
-// nothing.
+// destroy turns the window's IME off for good, gives back a cursor the window
+// holds and clears its native handlers, then releases its surface and closes
+// the window. A second destroy does nothing more.
 func (w *darwinWindow) destroy() {
+	w.imeMu.Lock()
+	w.imeDestroyed = true
+	w.ime.setEnabled(false)
+	w.imeMu.Unlock()
 	if w.window == nil {
 		return
 	}
 	w.cursor.setMode(cursorModeNormal)
 	if contentView := w.window.ContentView(); !contentView.IsNil() {
+		darwin.ClearViewTextInputHandler(contentView)
 		darwin.ClearViewDragHandler(contentView)
 		darwin.ClearViewCursor(contentView)
 	}
@@ -804,6 +832,12 @@ func makeEventRouter(windows []*darwinWindow, keyWin *darwinWindow) darwin.Event
 func (w *darwinWindow) pollEvents() Event {
 	w.eventMu.Lock()
 	defer w.eventMu.Unlock()
+	if w.window != nil {
+		// Controller calls may cancel IME from a worker goroutine. Flush the
+		// corresponding native marked range only after returning to AppKit's
+		// main-thread event loop.
+		w.flushNativeIMEReset(w.window.ContentView())
+	}
 
 	// Check if window should close — queue once, not every call.
 	if !w.shouldClose && w.window != nil && w.window.ShouldClose() {
@@ -882,6 +916,10 @@ func (w *darwinWindow) pollEvents() Event {
 		isKey := w.window.IsKeyWindow()
 		if isKey != w.lastKeyWindow {
 			w.lastKeyWindow = isKey
+			if !isKey {
+				w.CancelIME()
+				w.flushNativeIMEReset(w.window.ContentView())
+			}
 			w.events.Push(Event{WindowID: w.id, Type: EventFocus, Focused: isKey})
 		}
 		// Release the cursor mode on focus loss, take it again on focus gain.
@@ -1082,16 +1120,14 @@ func (w *darwinWindow) handleEvent(event darwin.ID, eventType darwin.NSEventType
 
 	// Keyboard events
 	case darwin.NSEventTypeKeyDown:
-		keyCode := darwin.GetKeyCode(event)
-		key := macKeyCodeToKey(keyCode)
-		w.dispatchKeyEvent(key, w.modifiers, true)
-
-		// Dispatch character input from [NSEvent characters].
-		// This handles all keyboard layouts, IME, and dead key sequences.
-		w.dispatchCharFromEvent(event)
+		w.handleMacKeyDown(event)
 
 	case darwin.NSEventTypeKeyUp:
 		keyCode := darwin.GetKeyCode(event)
+		if w.imeConsumedKeys[keyCode] {
+			delete(w.imeConsumedKeys, keyCode)
+			break
+		}
 		key := macKeyCodeToKey(keyCode)
 		w.dispatchKeyEvent(key, w.modifiers, false)
 
@@ -1107,6 +1143,25 @@ func (w *darwinWindow) handleEvent(event darwin.ID, eventType darwin.NSEventType
 
 	// Let all events be dispatched to the application
 	return true
+}
+
+func (w *darwinWindow) handleMacKeyDown(event darwin.ID) {
+	keyCode := darwin.GetKeyCode(event)
+	enabled := w.imeEnabled()
+	consumed := enabled && w.window != nil && w.handleIMEKeyDown(w.window.ContentView(), event)
+	if consumed {
+		if w.imeConsumedKeys == nil {
+			w.imeConsumedKeys = make(map[uint16]bool)
+		}
+		w.imeConsumedKeys[keyCode] = true
+	} else {
+		delete(w.imeConsumedKeys, keyCode)
+		w.dispatchKeyEvent(macKeyCodeToKey(keyCode), w.modifiers, true)
+	}
+	// The enabled path delivers text through insertText:, not NSEvent.characters.
+	if !enabled {
+		w.dispatchCharFromEvent(event)
+	}
 }
 
 // dispatchPointerEvent pushes a pointer event to the event queue.

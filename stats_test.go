@@ -5,7 +5,6 @@ import (
 	"image"
 	"testing"
 
-	_ "github.com/dvoyni/wgpu/hal/software"
 	"github.com/gogpu/gpucontext"
 	"github.com/gogpu/gputypes"
 )

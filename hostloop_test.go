@@ -17,7 +17,6 @@ import (
 	"github.com/dvoyni/gogpu/internal/compositor"
 	"github.com/dvoyni/gogpu/internal/platform"
 	"github.com/dvoyni/wgpu"
-	"github.com/dvoyni/wgpu/hal"
 	"github.com/gogpu/gpucontext"
 	"github.com/gogpu/gputypes"
 )
@@ -1117,8 +1116,8 @@ func TestHostLoop_BeginFrameAnswersTheConfigureError(t *testing.T) {
 func TestHostLoop_BeginFrameAnswersNoZeroAreaConfigure(t *testing.T) {
 	for _, way := range beginFrameReconfigures {
 		t.Run(way.name, func(t *testing.T) {
-			_, records, err := beginFrameReconfiguredWith(t, way.reconfigure, hal.ErrZeroArea)
-			if errors.Is(err, hal.ErrZeroArea) {
+			_, records, err := beginFrameReconfiguredWith(t, way.reconfigure, wgpu.ErrSurfaceZeroArea)
+			if errors.Is(err, wgpu.ErrSurfaceZeroArea) {
 				t.Errorf("BeginFrame answered a zero-area configure: %v", err)
 			}
 			if records != "" {
@@ -1136,7 +1135,7 @@ func TestHostLoop_BeginFrameSkipsASurfaceOfZeroArea(t *testing.T) {
 	_, loop, window := startedHostLoop(t, &mockWindow{width: 800, height: 600})
 	defer loop.Stop()
 	failedPresents(t, wgpu.ErrSurfaceOutdated)
-	failedConfigures(t, hal.ErrZeroArea)
+	failedConfigures(t, wgpu.ErrSurfaceZeroArea)
 	context, ok, err := loop.BeginFrame(window)
 	if !ok {
 		t.Fatalf("BeginFrame: got ok=false, error %v", err)

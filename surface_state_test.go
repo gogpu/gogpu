@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/dvoyni/wgpu"
-	"github.com/dvoyni/wgpu/hal"
 	"github.com/gogpu/gputypes"
 )
 
@@ -156,7 +155,7 @@ func TestReconfigureFailed_ZeroAreaWaitsForRestore(t *testing.T) {
 	records := errorRecords(t)
 	ws := &RenderTarget{state: SurfaceConfigured, width: 800, height: 600}
 
-	err := ws.reconfigureFailed(wgpu.ErrSurfaceOutdated, hal.ErrZeroArea)
+	err := ws.reconfigureFailed(wgpu.ErrSurfaceOutdated, wgpu.ErrSurfaceZeroArea)
 
 	if ws.state != SurfaceReady {
 		t.Errorf("state after a zero-area reconfigure: got %v, want SurfaceReady", ws.state)
@@ -171,13 +170,17 @@ func TestReconfigureFailed_ZeroAreaWaitsForRestore(t *testing.T) {
 
 func TestReconfigureFailed_OtherErrorLosesSurface(t *testing.T) {
 	records := errorRecords(t)
-	ws := &RenderTarget{state: SurfaceConfigured, width: 800, height: 600}
+	renderer := &Renderer{}
+	ws := &RenderTarget{renderer: renderer, state: SurfaceConfigured, width: 800, height: 600}
 	configureErr := errors.New("device gone")
 
 	err := ws.reconfigureFailed(wgpu.ErrSurfaceOutdated, configureErr)
 
 	if ws.state != SurfaceLost {
 		t.Errorf("state after a failed reconfigure: got %v, want SurfaceLost", ws.state)
+	}
+	if lost, _ := renderer.ConsumeLoss(); !errors.Is(lost, ErrSurfaceLost) || !errors.Is(lost, configureErr) {
+		t.Errorf("loss recorded after a failed reconfigure: got %v, want ErrSurfaceLost wrapping the configure's error", lost)
 	}
 	if !errors.Is(err, configureErr) {
 		t.Errorf("error after a failed reconfigure: got %v, want the configure's", err)

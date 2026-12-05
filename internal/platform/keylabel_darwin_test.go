@@ -27,7 +27,7 @@ func keyboardLayoutChanges(p *darwinPlatform) int {
 // TestKeyLabelsFollowTheKeyboardLayout gives the platform layouts the user
 // need not have enabled, as an input source change gives the one in use.
 func TestKeyLabelsFollowTheKeyboardLayout(t *testing.T) {
-	runOnMain(func() {
+	runOnMacPlatformMainThread(t, func() {
 		french, err := darwin.InstalledKeyboardLayout("com.apple.keylayout.French")
 		if err != nil {
 			t.Errorf("InstalledKeyboardLayout(French): %v", err)
@@ -79,7 +79,7 @@ func TestAnInputSourceChangeReportsTheLayoutInUse(t *testing.T) {
 	if os.Getenv("CI") == "true" || os.Getenv("GITHUB_ACTIONS") == "true" {
 		t.Skip("opens a window, which CI runners skip")
 	}
-	runOnMain(func() {
+	runOnMacPlatformMainThread(t, func() {
 		current, err := darwin.CurrentKeyboardLayout()
 		if err != nil {
 			t.Errorf("CurrentKeyboardLayout: %v", err)

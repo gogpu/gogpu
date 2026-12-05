@@ -93,6 +93,11 @@ type RenderTarget struct {
 
 	state SurfaceState
 
+	// lostFails counts consecutive surface-loss episodes without a successful
+	// configure. Render-thread-owned; maxSurfaceRecoverAttempts escalates to
+	// device loss (P2-API-009).
+	lostFails int
+
 	// Current frame state (reused, zero alloc per frame)
 	currentSurfaceTexture *wgpu.SurfaceTexture
 	currentView           *wgpu.TextureView
@@ -279,6 +284,17 @@ type Renderer struct {
 	// Submission tracker for non-blocking resource recycling.
 	tracker submissionTracker
 
+	// Loss handoff (P2-API-009): the render thread records the first loss of an
+	// episode here; the event-loop goroutine consumes it and delivers the App
+	// callbacks. Atomics only — this path never takes a lock. Producer and
+	// consumer ownership rules live on lossSignal.
+	loss lossSignal
+
+	// wake nudges the event loop after a loss is recorded, so delivery does not
+	// wait for an unrelated event. Set by App inside initRenderer's render-thread
+	// step, before any frame runs; RequestRedraw is safe from any goroutine.
+	wake func()
+
 	// Built-in pipelines (shared across all windows)
 	trianglePipeline       *wgpu.RenderPipeline
 	trianglePipelineLayout *wgpu.PipelineLayout
@@ -447,6 +463,11 @@ func newHeadlessRendererWithRuntime(graphicsAPI []types.GraphicsAPI, runtime hea
 func (r *Renderer) initInstance(graphicsAPI types.GraphicsAPI) error {
 	var backendMask gputypes.Backends
 	r.backendName, backendMask = native.BackendInfo(graphicsAPI)
+	if r.deviceRequest.forceFallbackAdapter {
+		// wgpu offers its software adapter only to an instance that asks for
+		// the software backend; ForceFallbackAdapter alone does not add it.
+		backendMask |= gputypes.BackendsSoftware
+	}
 
 	var instanceFlags gputypes.InstanceFlags
 	if os.Getenv("GOGPU_DEBUG") == "1" {
@@ -485,7 +506,7 @@ func (r *Renderer) requestAdapter(surfaceHint *wgpu.Surface) error {
 	var err error
 	r.adapter, err = r.instance.RequestAdapter(opts)
 	if err != nil {
-		return fmt.Errorf("gogpu: failed to request adapter: %w", err)
+		return fmt.Errorf("%w: request adapter: %w", ErrNoGPU, err)
 	}
 	info := r.adapter.Info()
 	slog.Info("adapter selected", "name", info.Name, "backend", info.Backend, "type", info.DeviceType)
@@ -518,7 +539,7 @@ func (r *Renderer) requestDevice() error {
 		RequiredLimits:   request.requiredLimits,
 	})
 	if err != nil {
-		return fmt.Errorf("gogpu: failed to request device with features %v (adapter supports %v): %w",
+		return fmt.Errorf("%w: request device with features %v (adapter supports %v): %w", ErrNoGPU,
 			request.requiredFeatures, r.adapter.Features(), err)
 	}
 	return nil
@@ -605,6 +626,7 @@ func (r *Renderer) configureSurface(ws *RenderTarget) error {
 			return fmt.Errorf("gogpu: failed to configure surface: %w", err)
 		}
 		ws.state = SurfaceConfigured
+		ws.lostFails = 0 // a successful configure re-arms the loss escalation
 	} else {
 		slog.Debug("gogpu: configureSurface skipping (zero dimensions)",
 			"width", width, "height", height)
@@ -780,6 +802,7 @@ func (ws *RenderTarget) resize(width, height int, device *wgpu.Device, adapter *
 		return fmt.Errorf("gogpu: configuring the surface at %dx%d: %w", width, height, err)
 	}
 	ws.state = SurfaceConfigured
+	ws.lostFails = 0 // a successful configure re-arms the loss escalation
 	return nil
 }
 
@@ -900,6 +923,7 @@ func (ws *RenderTarget) recoverFromAcquireError(err error, device *wgpu.Device, 
 		}
 	case errors.Is(err, wgpu.ErrSurfaceLost):
 		ws.state = SurfaceLost
+		ws.noteSurfaceLost(err)
 	default:
 		if ws.width > 0 && ws.height > 0 {
 			if cfgErr := ws.configure(device, adapter); cfgErr != nil && !isZeroArea(cfgErr) {
@@ -915,7 +939,8 @@ func (ws *RenderTarget) recoverFromAcquireError(err error, device *wgpu.Device, 
 // minimized and the surface saw the zero extent before the pump read the
 // minimize: the surface waits unconfigured, as a minimize leaves it, the
 // next frame after the restore configures it again, and outdated is
-// answered. Any other failure loses the surface, and is answered.
+// answered. Any other failure loses the surface, records the loss for
+// OnSurfaceLost, and is answered.
 func (ws *RenderTarget) reconfigureFailed(outdated, err error) error {
 	if isZeroArea(err) {
 		slog.Debug("gogpu: surface has zero area, waiting for restore", "width", ws.width, "height", ws.height)
@@ -923,8 +948,14 @@ func (ws *RenderTarget) reconfigureFailed(outdated, err error) error {
 		return outdated
 	}
 	ws.state = SurfaceLost
+	ws.noteSurfaceLost(err)
 	return fmt.Errorf("reconfiguring the outdated surface: %w", err)
 }
+
+// isZeroArea reports whether a surface configure failed on a zero extent,
+// as a minimized window's surface does before the platform reports the
+// minimize. The browser's canvas never reports one.
+func isZeroArea(err error) bool { return errors.Is(err, wgpu.ErrSurfaceZeroArea) }
 
 // logFrameError logs an acquire's or a present's error where no caller is
 // given it, as in Run's loop: an outdated surface, which the renderer has
@@ -935,6 +966,18 @@ func logFrameError(err error) {
 		return
 	}
 	slog.Error("gogpu: frame failed", "err", err)
+}
+
+// noteSurfaceLost records a surface-loss episode for the app-facing handoff and
+// escalates to a terminal device loss after maxSurfaceRecoverAttempts
+// consecutive failed recoveries. Render-thread only.
+func (ws *RenderTarget) noteSurfaceLost(cause error) {
+	ws.lostFails++
+	if ws.lostFails >= maxSurfaceRecoverAttempts {
+		ws.renderer.recordDeviceLost(fmt.Errorf("surface could not be recovered after %d attempts: %w", ws.lostFails, cause))
+		return
+	}
+	ws.renderer.recordSurfaceLost(cause)
 }
 
 // EndFrame presents the rendered frame on the primary surface.
@@ -1133,6 +1176,7 @@ func (ws *RenderTarget) present() (reconfigured, presented bool, err error) {
 	}
 	if errors.Is(err, wgpu.ErrSurfaceLost) {
 		ws.state = SurfaceLost
+		ws.noteSurfaceLost(err)
 	}
 	return false, false, fmt.Errorf("gogpu: presenting: %w", err)
 }
@@ -1225,6 +1269,9 @@ func (ws *RenderTarget) tryOverlayOnlyFrame() bool {
 // frame, creating it lazily. Ownership remains with RenderTarget.
 func (ws *RenderTarget) ensureFrameEncoder() (*wgpu.CommandEncoder, error) {
 	if !ws.ensureFrameStarted() {
+		if ws.state == SurfaceLost {
+			return nil, fmt.Errorf("gogpu: surface frame not available: %w", ErrSurfaceLost)
+		}
 		return nil, fmt.Errorf("gogpu: surface frame not available")
 	}
 	ws.materializeIdentityPresent()
@@ -1734,8 +1781,17 @@ func (ws *RenderTarget) flushClear(device *wgpu.Device, r *Renderer) bool {
 func (r *Renderer) submitTracked(commands *wgpu.CommandBuffer) {
 	subIdx, err := r.device.Queue().Submit(commands)
 	if err != nil {
+		if errors.Is(err, wgpu.ErrDeviceLost) {
+			r.recordDeviceLost(err)
+		}
 		slog.Error("submit failed", "err", err)
 		return
+	}
+	// Where the backend exposes a health check (DX12's DEVICE_REMOVED
+	// diagnostics today; nil elsewhere), a lost device is detected here even
+	// when the submit itself succeeded.
+	if herr := r.device.CheckHealth(); herr != nil {
+		r.recordDeviceLost(herr)
 	}
 	r.tracker.track(subIdx, commands)
 }
@@ -2032,6 +2088,9 @@ func (r *Renderer) getOrCreateTexBindGroup(tex *Texture) (*wgpu.BindGroup, error
 // materializeIdentityPresent.
 func (r *Renderer) drawTexturedQuad(ws *RenderTarget, tex *Texture, opts DrawTextureOptions) error {
 	if !ws.ensureFrameStarted() {
+		if ws.state == SurfaceLost {
+			return fmt.Errorf("gogpu: surface frame not available: %w", ErrSurfaceLost)
+		}
 		return fmt.Errorf("gogpu: surface frame not available")
 	}
 	ws.materializeIdentityPresent()

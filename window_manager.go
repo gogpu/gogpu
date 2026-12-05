@@ -452,7 +452,7 @@ func (wm *WindowManager) getByPlatformID(pid platform.WindowID) *Window {
 // nothing while the primary window is open.
 func (a *App) NewWindow(config Config) (*Window, error) {
 	if a.manager == nil || a.renderer == nil {
-		return nil, fmt.Errorf("gogpu: NewWindow called before Run()")
+		return nil, fmt.Errorf("%w: NewWindow called before Run()", ErrNotInitialized)
 	}
 
 	// Secondary windows: Immediate (ADR-010 VSync strategy).
@@ -552,6 +552,7 @@ func (a *App) destroyWindow(id WindowID) {
 
 	if w == a.primaryWindow {
 		a.primaryWindow = nil
+		a.detachIMEWindow()
 		a.platWindow = nil
 		if a.renderer != nil {
 			a.renderer.primary = nil

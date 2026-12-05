@@ -65,6 +65,8 @@ type App struct {
 	onResumed          func()                             // app visible/active (ADR-026)
 	onSuspended        func()                             // app backgrounded (ADR-026)
 	onMemoryWarning    func()                             // free caches or be killed (ADR-026)
+	onSurfaceLost      func(error)                        // surface-loss episode (P2-API-009)
+	onDeviceLost       func(error)                        // terminal device loss (P2-API-009)
 	onFileDrop         func(paths []string, x, y float64) // OS file drag-and-drop
 	hitTestCallback    gpucontext.HitTestCallback
 
@@ -77,6 +79,10 @@ type App struct {
 	lifecycle              AppLifecycle // ADR-026 universal lifecycle state
 	quitOnLastWindowClosed bool         // default true — exit when last window closes
 	lastFrame              time.Time
+
+	// deviceLostErr is the terminal error delivered by OnDeviceLost; Run
+	// returns it once the loop stops. Consumer-owned (event-loop goroutine).
+	deviceLostErr error
 
 	// Event-driven rendering
 	invalidator   *Invalidator
@@ -94,6 +100,7 @@ type App struct {
 	// applies the changes on its window thread (gpucontext.IMEController
 	// threading contract), so these guards only cover the values.
 	imeMu             sync.Mutex
+	imeTarget         platform.PlatformWindow // window the controller drives; see ime.go
 	imeEnabled        bool
 	imeConfigured     bool
 	imeCursorArea     gpucontext.IMECursorArea
@@ -198,6 +205,51 @@ func (a *App) OnSuspended(fn func()) *App {
 // to Activity.onLowMemory / UIApplication.didReceiveMemoryWarning.
 func (a *App) OnMemoryWarning(fn func()) *App {
 	a.onMemoryWarning = fn
+	return a
+}
+
+// OnSurfaceLost registers a callback invoked when the renderer loses its
+// surface and begins recovering by recreating it.
+//
+// The delivered error satisfies errors.Is(err, ErrSurfaceLost) and carries the
+// backend cause, so errors.Is also matches the backend's own sentinel where it
+// reports one. It fires on the transition into a loss episode — once per
+// episode, and again only after a successful recreate followed by a new loss;
+// episodes that begin between two dispatches coalesce into one callback
+// carrying the latest cause (the app observes "lost now", not a count).
+// While the surface is lost, drawing calls return errors that match
+// ErrSurfaceLost and frames pause. Three consecutive failed recreates escalate
+// to a terminal device loss: OnDeviceLost fires instead and Run returns the
+// error.
+//
+// Unlike OnSurfaceDestroyed, which reports the platform destroying the surface
+// (ADR-026: the app must drop GPU surfaces immediately, e.g. Android onStop),
+// this reports a GPU-side loss that gogpu recovers from on its own.
+//
+// The callback runs on the event-loop goroutine and must not block — a stalled
+// surface callback stalls the very recovery it reports.
+func (a *App) OnSurfaceLost(fn func(err error)) *App {
+	a.onSurfaceLost = fn
+	return a
+}
+
+// OnDeviceLost registers a callback invoked when the GPU device is lost and
+// cannot recover. The delivered error satisfies errors.Is(err, ErrDeviceLost)
+// and carries the backend cause.
+//
+// Per-backend coverage: device loss is reported where the backend exposes it —
+// today the DX12 health check (DEVICE_REMOVED diagnostics) and any backend
+// whose submit reports a lost device. The browser build has no health signal;
+// the -tags rust build reports only "destroyed" until the webgpu binding gains
+// lost-device reporting (webgpu v0.6.0). Where the backend cannot tell, this
+// callback never fires and rendering continues.
+//
+// The callback runs once, on the event-loop goroutine, before Run returns; it
+// must not block. After Run returns that error the App is not re-runnable —
+// restarting means a new process (an in-place restart would be a separate,
+// later addition).
+func (a *App) OnDeviceLost(fn func(err error)) *App {
+	a.onDeviceLost = fn
 	return a
 }
 
@@ -436,6 +488,9 @@ func (a *App) Run() error {
 	//      OnDraw ONLY when RequestRedraw() called (demand-driven, <1% GPU)
 	//   3. CONTINUOUS: ContinuousRender=true — OnDraw every VSync (game loop)
 	a.runMainLoop()
+	if a.deviceLostErr != nil {
+		return a.deviceLostErr
+	}
 	return nil
 }
 
@@ -577,6 +632,27 @@ func (a *App) runFrame() {
 	if (continuousRender || invalidated) && a.frameCallbackReady() {
 		a.renderFrameMultiThread()
 	}
+
+	a.deliverLossCallbacks()
+}
+
+// deliverLossCallbacks hands the renderer's pending loss to the App callbacks
+// on the event-loop goroutine (P2-API-009). Device loss is terminal and
+// subsumes a pending surface episode: only the device callback fires then.
+func (a *App) deliverLossCallbacks() {
+	if a.renderer == nil {
+		return
+	}
+	surfaceErr, deviceErr := a.renderer.ConsumeLoss()
+	if surfaceErr != nil && a.onSurfaceLost != nil {
+		a.onSurfaceLost(surfaceErr)
+	}
+	if deviceErr != nil {
+		if a.onDeviceLost != nil {
+			a.onDeviceLost(deviceErr)
+		}
+		a.deviceLostErr = deviceErr
+	}
 }
 
 // newPlatformManagerFn creates a platform manager; replaced in tests to inject mocks.
@@ -621,7 +697,7 @@ func (a *App) initPlatform() (platform.PlatformWindow, error) {
 
 	// Store the primary platform window for per-window operations.
 	a.platWindow = platWindow
-	a.applyIMEControllerState(platWindow)
+	a.attachIMEWindow(platWindow)
 
 	if a.hitTestCallback != nil {
 		a.applyHitTestCallback()
@@ -763,6 +839,12 @@ func (a *App) initRenderer(platWindow platform.PlatformWindow) error {
 			platWindow, a.config.GraphicsAPI, a.config.VSync, a.config.Transparent,
 			deviceRequestFrom(&a.config),
 		)
+		if a.renderer != nil {
+			// Loss delivery (P2-API-009): the render thread nudges the event
+			// loop after recording a loss, so delivery does not wait for an
+			// unrelated event. RequestRedraw is safe from any goroutine.
+			a.renderer.wake = a.RequestRedraw
+		}
 	})
 	if initErr != nil {
 		return initErr
@@ -862,6 +944,32 @@ func (a *App) handleSecondaryResize(ev platform.Event) {
 // for the render thread to use. This avoids accessing window/platform state
 // from the render thread.
 // classifyEvent routes a single platform event to the appropriate handler.
+// handleFocusEvent applies a focus change: the window bookkeeping, the input
+// reset on loss, the window's focus callback, the event-source dispatch and
+// the queued FocusEvent.
+func (a *App) handleFocusEvent(event *platform.Event) {
+	a.focused = event.Focused
+	if !event.Focused && a.inputState != nil {
+		// The release of a key or button held while the focus goes away is
+		// delivered to the new focus owner, never to us: clear the state so
+		// a modifier does not stay stuck.
+		a.inputState.Reset()
+	}
+	if w := a.windowManager.getByPlatformID(event.WindowID); w != nil {
+		if event.Focused {
+			a.windowManager.setFocus(w.id)
+		}
+		if w.onFocus != nil {
+			w.onFocus(event.Focused)
+		}
+	}
+	if a.eventSource != nil {
+		a.eventSource.dispatchFocus(event.Focused)
+	}
+	a.inputEvents = append(a.inputEvents, gpucontext.FocusEvent{Focused: event.Focused})
+	a.RequestRedraw()
+}
+
 func (a *App) classifyEvent(event *platform.Event, lastResize *platform.Event, secondaryResizes []platform.Event) (*platform.Event, []platform.Event) {
 	isPrimary := event.WindowID == 0 ||
 		(a.primaryWindow != nil && event.WindowID == a.primaryWindow.platformID)
@@ -882,9 +990,7 @@ func (a *App) classifyEvent(event *platform.Event, lastResize *platform.Event, s
 		// No X11 background pixmap — repaint revealed regions ourselves.
 		a.RequestRedraw()
 	case platform.EventFocus:
-		a.dispatchFocusEvent(event)
-		a.inputEvents = append(a.inputEvents, gpucontext.FocusEvent{Focused: event.Focused})
-		a.RequestRedraw()
+		a.handleFocusEvent(event)
 
 	case platform.EventKeyDown:
 		a.dispatchKeyEvent(event, true)
@@ -935,24 +1041,6 @@ func (a *App) classifyEvent(event *platform.Event, lastResize *platform.Event, s
 func (a *App) dispatchMonitorChanged(event *platform.Event) {
 	if w := a.windowManager.getByPlatformID(event.WindowID); w != nil && w.onMonitorChange != nil {
 		w.onMonitorChange()
-	}
-}
-
-// dispatchFocusEvent handles EventFocus from the platform: it records the
-// App's focus and the focused window, and reports the change to that window's
-// focus callback and to the event source.
-func (a *App) dispatchFocusEvent(event *platform.Event) {
-	a.focused = event.Focused
-	if w := a.windowManager.getByPlatformID(event.WindowID); w != nil {
-		if event.Focused {
-			a.windowManager.setFocus(w.id)
-		}
-		if w.onFocus != nil {
-			w.onFocus(event.Focused)
-		}
-	}
-	if a.eventSource != nil {
-		a.eventSource.dispatchFocus(event.Focused)
 	}
 }
 

@@ -5,20 +5,104 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.56.0] - 2026-11-26
+
+### Added
+
+- **Linux: dead keys and the Compose key produce their composed characters** (#562, by @dvoyni). X11 and Wayland text
+  input now run each key through libxkbcommon's compose table, loaded for the active locale: a dead key or the Compose
+  key on its own types nothing, and the key that completes the sequence types the composed character.
+- **`App.OnSurfaceLost` and `App.OnDeviceLost`.** The renderer now reports GPU losses the app could not see before: a
+  lost surface (transient — gogpu recreates it; drawing calls match `ErrSurfaceLost` meanwhile) and a lost device
+  (terminal — `Run` returns the error after the callback). Both callbacks run on the event-loop goroutine; the
+  delivered errors carry the backend cause as well as the gogpu sentinel. Device-loss coverage is per backend: the
+  DX12 health check and any backend whose submit reports a lost device; the browser build has no health signal, and
+  the `-tags rust` build reports only "destroyed" until the webgpu binding gains lost-device reporting (v0.6.0).
+  Three consecutive failed surface recreates escalate to device loss.
+
+### Changed
+
+- **Dependencies: gpucontext v0.32.0 → v0.32.1.** gpucontext's public API is unchanged (its signature golden is
+  zero-diff); the release brings gputypes v0.9.2 as its requirement. Its Go floor stays 1.25 — this release keeps every
+  consumer at Go 1.25.
+- **Dependencies: wgpu v0.35.5 → v0.35.6.** The release adds the software backend's 4-sample multisampled color,
+  a distinct `ErrSurfaceZeroArea` for a zero-sized surface configure, and a Metal depth-bias fix. Its Go floor and
+  x/sys stay at 1.25 and v0.47.0.
+- **Error identity is wired end to end** (v1.0 shape freeze, P2-API-009): `App.NewWindow` and `App.StartDrag` before
+  `Run` match `ErrNotInitialized`; a failed adapter or device creation matches `ErrNoGPU` with the backend cause;
+  surface-loss drawing errors and the `OnSurfaceLost` error match `ErrSurfaceLost`; the `OnDeviceLost` error and
+  `Run`'s return match `ErrDeviceLost`. The root sentinels now live in one place (`errors.go`).
+
+### Removed (breaking)
+
+- **Three sentinels that nothing could return:** `ErrPlatformNotSupported` (an unsupported GOOS fails to build —
+  there is no runtime path), `ErrWindowClosed` (every `Window` operation is void; there is no error to carry it), and
+  `ErrNotImplemented` (no public path returns it). Pre-1.0, so the removal is allowed; each was a promise to callers
+  that the API did not keep.
+
+### Fixed
+
+- **macOS: `Zoom` and `RequestSize` no longer hold the window mutex across AppKit sends** (#559, by @dvoyni). `zoom:`
+  delivers `windowWillStartLiveResize:` synchronously, and the delegate callback takes the same mutex the sender held,
+  so the window deadlocked. Both methods now read the state under the lock and send the selector after releasing it,
+  as `ToggleFullScreen` does.
+- **Wayland: one mouse-wheel notch scrolls one line** (#563, by @dvoyni). The wheel read the continuous `axis_value`,
+  whose units the compositor chooses, so one notch scrolled an amount that varied by compositor. It now takes the
+  notches from `axis_discrete` (v5-v7) or `axis_value120` (v8+, fractional for high-resolution wheels), one notch to a
+  line, and falls back to the continuous value when the compositor sends neither. The pointer is bound at its own
+  interface version, up to v8, instead of clamping the seat to v7.
+- **Wayland: a second window answers an error instead of opening without input** (#564, by @dvoyni). Wayland binds one
+  seat to the first connection, so a window on a connection of its own received no keyboard or pointer input while
+  looking alive. `NewWindow` now returns an error while the one window is open, and the unused second-connection
+  machinery (`secondaryWaylandConn`, `createSecondaryConn`, `setupSecondaryCSD`) is removed.
+- **Windows: the window class is registered once per process and never unregistered** (follow-up of #561). #561 made
+  `Destroy` unregister `GoGPUWindow`, so whether a later `Init` could register it again depended on no window of the
+  class being left anywhere in the process — an `UnregisterClassW` while one exists is refused by Win32 without a
+  word, and the next `Init` then failed with `RegisterClassExW failed` (seen as a flaky Windows CI leg). Registration
+  is now idempotent, as winit does it: the result is ignored, the class lives as long as the process, and a real
+  failure surfaces at `CreateWindowExW`, whose error now carries the Win32 code.
+
+## [0.55.1] - 2026-11-23
+
+### Fixed
+
+- **Windows: a platform can be initialized again after another one is destroyed** (#561, by @dvoyni). The window
+  class is unregistered in `Destroy` so the next `Init` can register it, and the window-procedure callback and the
+  UTF-16 class name are made once per process instead of per `Init`.
+- **macOS: the frame pool owns its OS thread.** An `NSAutoreleasePool` belongs to the thread that creates it, and
+  `RunInFramePool` drained it from a goroutine that could be rescheduled onto another thread in between — a rare
+  SIGSEGV inside the drain (seen on macOS CI) and a latent crash for any caller not already pinned. The wrapper now
+  pins the thread for the pool's lifetime; the render thread and the main goroutine keep their own pins. This also
+  covers the public `StartDrag`, which reaches the wrapper on the caller's goroutine.
+- **Keyboard and mouse state after a window loses focus** (#571). The release of a key or button held while the
+  focus goes away is delivered to the new focus owner, so the state kept it pressed: a stuck Alt or Ctrl broke
+  shortcuts after Alt+Tab or a screenshot tool. Losing the focus now clears the pressed keys, modifiers and buttons
+  together with their frame history — the lost release cannot surface as a spurious `JustReleased` — while the
+  pointer position and scroll stay. Wayland's already-held keys on focus gain follow separately.
+
+## [0.55.0] - 2026-11-23
 
 ### Added
 
 - **Windows: input method (IME) support (IMM32)**, based on #462 by @besmpl. `App` implements `gpucontext.IMEController`:
   composition start, update and end reach `EventSource.OnIMEComposition*` with the preedit and UTF-8 byte-offset cursor
   and selection ranges, cancel and disable arrive through the optional `gpucontext.IMEEventSource`, and
-  `SetIMECursorArea` places the candidate window at the caret. The native composition window is hidden (the application
-  renders the preedit) and a committed result is delivered exactly once, covering Hangul IMEs that send
-  `WM_IME_COMPOSITION` after `WM_IME_ENDCOMPOSITION` and legacy providers that echo the result as `WM_CHAR`. IME starts
-  disabled, a password, hidden or sensitive content type keeps it disabled, and the surrounding text is dropped as soon
-  as input is disabled. Controller methods are safe from any goroutine: the native IMM32 state is applied on the window
-  thread. `IMECapabilities` reports the cursor area only — IMM32 has no surrounding-text or content-hint API; those come
-  with the later TSF backend. X11, Wayland and macOS backends follow in their own changes.
+  `SetIMECursorArea` places the candidate window at the caret. A window keeps the system IME — its own composition
+  window, committed text as ordinary text input — until the app first calls `SetIMEEnabled`, so an app that never uses
+  the controller still accepts CJK input; from that call on the app owns composition, the native composition window is
+  hidden (the application renders the preedit) and a committed result is delivered exactly once, covering Hangul IMEs
+  that send `WM_IME_COMPOSITION` after `WM_IME_ENDCOMPOSITION` and legacy providers that echo the result as `WM_CHAR`.
+  Focus loss cancels an active composition and leaves the enabled state alone. A password, hidden or sensitive content
+  type keeps IME disabled, and the surrounding text is dropped as soon as input is disabled. Controller methods are safe
+  from any goroutine, while the window opens and closes too: the native IMM32 state is applied on the window thread. `IMECapabilities` reports the cursor area only — IMM32 has no surrounding-text or content-hint API; those come
+  with the later TSF backend. X11 and Wayland backends follow in their own changes.
+
+- **macOS: input method (IME) support (NSTextInputClient)** (#560, by @lkmavi; issue #331). A custom, invisible `NSTextView` receives AppKit's
+  marked-text and commit callbacks while GoGPU renders the preedit. Cocoa UTF-16 ranges are converted to UTF-8 byte
+  ranges for `EventSource.OnIMEComposition*`; committed text is dispatched once, cursor geometry follows
+  `SetIMECursorArea`. Password, hidden, and sensitive content disables IME. Surrounding-text and delete-surrounding
+  capabilities are not advertised. Calls from workers update Go state and wake
+  the main-thread event loop for native state changes.
 - **`HostLoop`: a loop the caller owns** (#517, @dvoyni). A host that owns its main loop, such as a game engine or an
   editor, drives an `App` one step at a time through `NewHostLoop(app)`: `Start`, `PumpEvents`, `Running`,
   `ConsumeRedrawRequest`, `BeginFrame`, `EndFrame` and `Stop`, every call on the OS main thread, with no render thread.
@@ -64,6 +148,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Dependencies:** wgpu v0.35.0 → v0.35.5, gputypes v0.9.1 → v0.9.2, naga v0.22.4 → v0.22.7. wgpu v0.35.3 adds
+  device-lost and uncaptured-error callbacks and makes error scopes current on every backend; v0.35.4 adds
+  `Instance.EnumerateAdapters`; v0.35.5 adds `(*Adapter).Identity()` (device UUID, PCI bus ID, LUID, Metal registry ID,
+  where the backend can supply them); v0.35.2 and v0.35.3 cut software-backend allocation and per-draw bytes several
+  times over. gputypes v0.9.2 carries the ray-query types and `Limits` helpers. Public API unchanged (the golden
+  regenerates with zero diff in all four build contexts).
+- **Dependencies:** wgpu v0.34.15 → v0.35.0, gputypes v0.8.2 → v0.9.1. wgpu v0.35.0 moves its implementation into
+  internal packages and leaves a thin public `hal` (ADR-070); the Pure Go backends register by default, so gogpu no
+  longer imports them and a `wgpu_nosoftware` build simply has no software backend. `GraphicsAPISoftware` now names
+  `gputypes.BackendsSoftware` in the instance mask: after ADR-083 a zero mask means the default hardware set, so the
+  old zero would have selected Auto instead of the software renderer. `Context.CheckDeviceHealth` uses the public
+  `(*wgpu.Device).CheckHealth()`; the `hal.HalDevice` route is gone.
+- **Dependencies:** wgpu v0.34.14 → v0.34.15, naga v0.21.10 → v0.21.12. Vulkan tracks the present barrier per
+  image and presents on every acquired surface; a surface is configured only on a queue family that can present to
+  it; `ErrDeviceLost` comes back from submit and wait-idle, and a lost device's swapchain is destroyed so its window
+  can take another device's — the Vulkan half of #548. DX12 `ClearBuffer` clears, and a second surface's
+  capabilities come from the adapter.
 - **Dependencies:** gpucontext v0.31.3 → v0.32.0. The release replaces the IME interfaces with the single
   `IMEController`/`IMEState` contract from ADR-045; gogpu needs no code change for it, the platform IME backends
   follow in their own change.
@@ -78,12 +179,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`HostLoop.Start` brings up the adapter with no device** (@dvoyni). It brings up the platform, the instance and the
   adapter; the device comes from `HostLoop.RequestDevice`, and `HostLoop.NewWindow` fails before it.
   `Config.RequiredFeatures` and `Config.RequiredLimits` no longer apply to a `HostLoop`.
-- **Dependencies:** wgpu v0.34.9 → v0.34.13, naga v0.21.4 → v0.21.10. wgpu now accepts command buffers whose
+- **Dependencies:** wgpu v0.34.9 → v0.34.14, naga v0.21.4 → v0.21.10. wgpu now accepts command buffers whose
   resources were released after recording, the same way Rust wgpu handles a dropped handle; Vulkan descriptor pools
   always include the dynamic buffer types; and with demote-to-helper support, a discard demotes the invocation
   instead of emitting `OpKill`. naga adds `spirv.CapabilitySet` and fixes MSL code generation — multiple returns,
-  packed `vec3` bitcasts, atomic workgroup loads, threadgroup vector stores and the writer error paths — which
-  reaches Metal through wgpu v0.34.13; that release carries no wgpu code or API change.
+  packed `vec3` bitcasts, atomic workgroup loads, threadgroup vector stores and the writer error paths. wgpu
+  v0.34.14 registers the platform hardware backends by default behind build tags (`wgpu_novulkan`, `wgpu_nodx12`,
+  `wgpu_nogles`, `wgpu_nometal` opt out), adds the `wgputest` package and `Device.CheckHealth`, and stops
+  registering `hal/noop` in `init`; the Pure Go software backend stays an explicit import until v0.35.0, which
+  gogpu keeps.
 
 ### Removed
 
@@ -3044,7 +3148,10 @@ Window responsiveness fix for Pure Go Vulkan backend.
 - **Examples**
   - `examples/triangle/` — Simple triangle demo
 
-[Unreleased]: https://github.com/gogpu/gogpu/compare/v0.54.1...HEAD
+[Unreleased]: https://github.com/gogpu/gogpu/compare/v0.56.0...HEAD
+[0.56.0]: https://github.com/gogpu/gogpu/compare/v0.55.1...v0.56.0
+[0.55.1]: https://github.com/gogpu/gogpu/compare/v0.55.0...v0.55.1
+[0.55.0]: https://github.com/gogpu/gogpu/compare/v0.54.1...v0.55.0
 [0.54.1]: https://github.com/gogpu/gogpu/compare/v0.54.0...v0.54.1
 [0.20.5]: https://github.com/gogpu/gogpu/compare/v0.20.4...v0.20.5
 [0.20.4]: https://github.com/gogpu/gogpu/compare/v0.20.3...v0.20.4

@@ -43,20 +43,18 @@ type objcRuntime struct {
 	coreFoundation unsafe.Pointer
 
 	// Function pointers
-	objcGetClass              unsafe.Pointer
-	objcMsgSend               unsafe.Pointer
-	objcMsgSendFpret          unsafe.Pointer
-	objcMsgSendStret          unsafe.Pointer
-	selRegisterName           unsafe.Pointer
-	objcAllocateClassPair     unsafe.Pointer
-	classAddMethod            unsafe.Pointer
-	objcRegisterClassPair     unsafe.Pointer
-	objcSetAssociatedObjectFn unsafe.Pointer
-	objcGetAssociatedObjectFn unsafe.Pointer
+	objcGetClass          unsafe.Pointer
+	objcMsgSend           unsafe.Pointer
+	objcMsgSendSuper      unsafe.Pointer
+	objcMsgSendFpret      unsafe.Pointer
+	objcMsgSendStret      unsafe.Pointer
+	selRegisterName       unsafe.Pointer
+	objcAllocateClassPair unsafe.Pointer
+	classAddMethod        unsafe.Pointer
+	objcRegisterClassPair unsafe.Pointer
 
 	// Call interfaces (reusable)
 	cifVoidPtr  *types.CallInterface // Returns void*, takes variadic args
-	cifFpret    *types.CallInterface // Returns floating point
 	cifSelector *types.CallInterface // For sel_registerName
 	cifSend5Ptr *types.CallInterface // self, _cmd, arg0, arg1, arg2 (5 ptr)
 
@@ -99,6 +97,15 @@ var (
 		Members: []*types.TypeDescriptor{
 			types.DoubleTypeDescriptor,
 			types.DoubleTypeDescriptor,
+		},
+	}
+	nsRangeType = &types.TypeDescriptor{
+		Size:      16,
+		Alignment: 8,
+		Kind:      types.StructType,
+		Members: []*types.TypeDescriptor{
+			types.UInt64TypeDescriptor,
+			types.UInt64TypeDescriptor,
 		},
 	}
 )
@@ -161,6 +168,14 @@ func loadRuntime() error {
 		return errors.Join(ErrSymbolNotFound, err)
 	}
 
+	// objc_msgSendSuper is used by the custom NSTextInputClient bridge to
+	// preserve NSTextView's native marked/selected range state after observing
+	// the same callbacks in Go.
+	objcRT.objcMsgSendSuper, err = ffi.GetSymbol(objcRT.libobjc, "objc_msgSendSuper")
+	if err != nil {
+		return errors.Join(ErrSymbolNotFound, err)
+	}
+
 	// Resolve objc_msgSend_fpret (for floating point returns)
 	objcRT.objcMsgSendFpret, err = ffi.GetSymbol(objcRT.libobjc, "objc_msgSend_fpret")
 	if err != nil {
@@ -181,16 +196,6 @@ func loadRuntime() error {
 		return errors.Join(ErrSymbolNotFound, err)
 	}
 
-	// Resolve associated object functions (for storing Go state in ObjC objects)
-	objcRT.objcSetAssociatedObjectFn, err = ffi.GetSymbol(objcRT.libobjc, "objc_setAssociatedObject")
-	if err != nil {
-		return errors.Join(ErrSymbolNotFound, err)
-	}
-	objcRT.objcGetAssociatedObjectFn, err = ffi.GetSymbol(objcRT.libobjc, "objc_getAssociatedObject")
-	if err != nil {
-		return errors.Join(ErrSymbolNotFound, err)
-	}
-
 	// Resolve class registration functions (for custom NSView subclass)
 	objcRT.objcAllocateClassPair, err = ffi.GetSymbol(objcRT.libobjc, "objc_allocateClassPair")
 	if err != nil {
@@ -207,7 +212,6 @@ func loadRuntime() error {
 
 	// Prepare reusable call interfaces
 	objcRT.cifVoidPtr = &types.CallInterface{}
-	objcRT.cifFpret = &types.CallInterface{}
 	objcRT.cifSelector = &types.CallInterface{}
 	objcRT.cifSend5Ptr = &types.CallInterface{}
 
@@ -1580,81 +1584,4 @@ func RegisterClassPair(cls Class) {
 			unsafe.Pointer(&clsPtr),
 		},
 	)
-}
-
-// SetAssociatedObject sets an associated object on the given ObjC object.
-func SetAssociatedObject(object ID, key unsafe.Pointer, value unsafe.Pointer, policy uintptr) {
-	if object == 0 {
-		return
-	}
-	if err := initRuntime(); err != nil {
-		return
-	}
-
-	objVal := uintptr(object)
-	keyVal := uintptr(key) // unsafe.Pointer -> uintptr
-	valVal := uintptr(value)
-	polVal := uint64(policy)
-
-	argTypes := []*types.TypeDescriptor{
-		types.PointerTypeDescriptor, // object (id)
-		types.PointerTypeDescriptor, // key (void*)
-		types.PointerTypeDescriptor, // value (id)
-		types.UInt64TypeDescriptor,  // policy (objc_AssociationPolicy)
-	}
-
-	cif := &types.CallInterface{}
-	if err := ffi.PrepareCallInterface(
-		cif,
-		types.DefaultCall,
-		types.VoidTypeDescriptor,
-		argTypes,
-	); err != nil {
-		return
-	}
-
-	args := []unsafe.Pointer{
-		unsafe.Pointer(&objVal),
-		unsafe.Pointer(&keyVal),
-		unsafe.Pointer(&valVal),
-		unsafe.Pointer(&polVal),
-	}
-
-	_, _ = ffi.CallFunction(cif, objcRT.objcSetAssociatedObjectFn, nil, args)
-}
-
-// GetAssociatedObject retrieves the associated object for the given key.
-func GetAssociatedObject(object ID, key unsafe.Pointer) unsafe.Pointer {
-	if object == 0 {
-		return nil
-	}
-	if err := initRuntime(); err != nil {
-		return nil
-	}
-
-	objVal := uintptr(object)
-	keyVal := uintptr(key)
-
-	argTypes := []*types.TypeDescriptor{
-		types.PointerTypeDescriptor, // object
-		types.PointerTypeDescriptor, // key
-	}
-
-	cif := &types.CallInterface{}
-	if err := ffi.PrepareCallInterface(
-		cif,
-		types.DefaultCall,
-		types.PointerTypeDescriptor,
-		argTypes,
-	); err != nil {
-		return nil
-	}
-
-	var ret uintptr
-	args := []unsafe.Pointer{
-		unsafe.Pointer(&objVal),
-		unsafe.Pointer(&keyVal),
-	}
-	_, _ = ffi.CallFunction(cif, objcRT.objcGetAssociatedObjectFn, unsafe.Pointer(&ret), args)
-	return unsafe.Pointer(ret) //nolint:govet // ret holds an ObjC pointer from C FFI, not a Go GC-managed pointer
 }

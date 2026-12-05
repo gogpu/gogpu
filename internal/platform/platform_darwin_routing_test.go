@@ -12,34 +12,6 @@ import (
 	"github.com/dvoyni/gogpu/internal/platform/darwin"
 )
 
-// AppKit opens windows on the main thread alone, which the darwin package's
-// init keeps for the main goroutine: TestMain runs the tests on another
-// goroutine and serves runOnMain's calls.
-var mainThreadCalls = make(chan func())
-
-func TestMain(m *testing.M) {
-	code := make(chan int, 1)
-	go func() {
-		code <- m.Run()
-		close(mainThreadCalls)
-	}()
-	for call := range mainThreadCalls {
-		call()
-	}
-	os.Exit(<-code)
-}
-
-// runOnMain runs fn on the main thread and waits for it. fn must not call
-// t.Fatal: it would end the main goroutine.
-func runOnMain(fn func()) {
-	done := make(chan struct{})
-	mainThreadCalls <- func() {
-		defer close(done)
-		fn()
-	}
-	<-done
-}
-
 // TestDarwinPollEvents_RoutesInputToItsWindow posts a mouse move to the second
 // of two windows: PollEvents reports it for that window, as WaitEvents does,
 // not for the first.
@@ -94,7 +66,7 @@ func actOnSecondOfTwoWindows(t *testing.T, act func(second *darwinPlatformWindow
 	var second WindowID
 	var events []Event
 	var err error
-	runOnMain(func() {
+	runOnMacPlatformMainThread(t, func() {
 		p := &darwinPlatform{}
 		if err = p.Init(); err != nil {
 			return
