@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gogpu/gogpu/internal/platform/eventqueue"
+	"github.com/gogpu/gpucontext"
 )
 
 // Densities AConfiguration_getDensity answers that the scale reads apart: the
@@ -17,6 +18,30 @@ const (
 	densityMedium  = 160    // ACONFIGURATION_DENSITY_MEDIUM, mdpi
 	densityAny     = 0xfffe // ACONFIGURATION_DENSITY_ANY
 	densityNone    = 0xffff // ACONFIGURATION_DENSITY_NONE
+)
+
+// Motion actions, tool types and keys of the NDK's input.h that the input
+// thread reads apart.
+const (
+	motionActionMask              = 0xff   // AMOTION_EVENT_ACTION_MASK
+	motionActionPointerIndexMask  = 0xff00 // AMOTION_EVENT_ACTION_POINTER_INDEX_MASK
+	motionActionPointerIndexShift = 8      // AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT
+
+	motionActionDown        = 0 // AMOTION_EVENT_ACTION_DOWN
+	motionActionUp          = 1 // AMOTION_EVENT_ACTION_UP
+	motionActionMove        = 2 // AMOTION_EVENT_ACTION_MOVE
+	motionActionCancel      = 3 // AMOTION_EVENT_ACTION_CANCEL
+	motionActionPointerDown = 5 // AMOTION_EVENT_ACTION_POINTER_DOWN
+	motionActionPointerUp   = 6 // AMOTION_EVENT_ACTION_POINTER_UP
+	motionActionHoverMove   = 7 // AMOTION_EVENT_ACTION_HOVER_MOVE
+
+	toolTypeStylus = 2 // AMOTION_EVENT_TOOL_TYPE_STYLUS
+	toolTypeMouse  = 3 // AMOTION_EVENT_TOOL_TYPE_MOUSE
+	toolTypeEraser = 4 // AMOTION_EVENT_TOOL_TYPE_ERASER
+
+	keyActionDown = 0 // AKEY_EVENT_ACTION_DOWN
+	keyActionUp   = 1 // AKEY_EVENT_ACTION_UP
+	keyCodeBack   = 4 // AKEYCODE_BACK
 )
 
 // errNoActivity is Init's answer in a program no NativeActivity started.
@@ -63,11 +88,11 @@ func CurrentAndroidActivity() (AndroidActivity, bool) {
 var processActivity nativeActivity
 
 // nativeActivity is the NativeActivity a program runs in, as the bootstrap's
-// callbacks tell it. The callbacks run on the Java main thread and only record
-// and queue events, never calling into the App; the program thread reads it
-// and pops the events. Events are queued only while the one window is open,
-// but for the lifecycle's own: EventSuspended, EventResumed and
-// EventMemoryWarning. The one wait is onNativeWindowDestroyed's, for the app to
+// callbacks and the input thread tell it. The callbacks run on the Java main
+// thread, and they and the input thread only record and queue events, never
+// calling into the App; the program thread reads it and pops the events.
+// Events are queued only while the one window is open, but for the
+// lifecycle's own: EventSuspended, EventResumed and EventMemoryWarning. The one wait is onNativeWindowDestroyed's, for the app to
 // release its surface on the native window.
 type nativeActivity struct {
 	mu sync.Mutex
@@ -100,6 +125,12 @@ type nativeActivity struct {
 	density   int
 	nightMode bool
 	focused   bool
+
+	// primaryPointer is the ID of the pointer down first, while
+	// hasPrimaryPointer: from a motion's first down until that pointer lifts or
+	// the motion is cancelled.
+	primaryPointer    int32
+	hasPrimaryPointer bool
 
 	// closeRequested is set by the window's Close and by the destruction of a
 	// finishing activity.
@@ -234,6 +265,62 @@ func (a *nativeActivity) changeFocus(focused bool) {
 	}
 	a.focused = focused
 	a.enqueue(Event{Type: EventFocus, Focused: focused})
+}
+
+// reportMotion queues the pointer events of a motion event: a down or an up
+// of the pointer its action indexes, a move of every pointer it holds, a
+// cancel, as an EventPointerUp, of every pointer still down, and a move with
+// no buttons of a hovering pointer. The pointer down first, while no other
+// is, is the primary one until it lifts. Positions and contact sizes are in
+// DIP. Any other motion queues nothing.
+func (a *nativeActivity) reportMotion(motion motionEvent) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	index := int(motion.action&motionActionPointerIndexMask) >> motionActionPointerIndexShift
+	if index >= len(motion.pointers) {
+		return
+	}
+	switch motion.action & motionActionMask {
+	case motionActionDown:
+		a.primaryPointer = motion.pointers[index].id
+		a.hasPrimaryPointer = true
+		a.enqueuePointer(gpucontext.PointerDown, motion, index)
+	case motionActionPointerDown:
+		a.enqueuePointer(gpucontext.PointerDown, motion, index)
+	case motionActionUp, motionActionPointerUp:
+		a.enqueuePointer(gpucontext.PointerUp, motion, index)
+		if motion.pointers[index].id == a.primaryPointer {
+			a.hasPrimaryPointer = false
+		}
+	case motionActionMove, motionActionHoverMove:
+		for index := range motion.pointers {
+			a.enqueuePointer(gpucontext.PointerMove, motion, index)
+		}
+	case motionActionCancel:
+		for index := range motion.pointers {
+			a.enqueuePointer(gpucontext.PointerCancel, motion, index)
+		}
+		a.hasPrimaryPointer = false
+	}
+}
+
+// reportKey queues the back key's down and up as KeyBrowserBack's, and
+// answers whether the key was handled: back always is, so the system never
+// finishes the activity on its own, and every other key is the system's, the
+// volume keys among them.
+func (a *nativeActivity) reportKey(action, keyCode int32) (handled bool) {
+	if keyCode != keyCodeBack {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	switch action {
+	case keyActionDown:
+		a.enqueue(Event{Type: EventKeyDown, Key: gpucontext.KeyBrowserBack})
+	case keyActionUp:
+		a.enqueue(Event{Type: EventKeyUp, Key: gpucontext.KeyBrowserBack})
+	}
+	return true
 }
 
 // unbind forgets the activity being destroyed. A finishing activity's
@@ -475,6 +562,53 @@ func (a *nativeActivity) enqueueLifecycle(event Event) {
 	a.wakeUp()
 }
 
+// enqueuePointer queues the pointer event of the pointer at index, a cancel
+// as an EventPointerUp. A hover move holds no button; any other event is of
+// the primary button, or of the eraser's for an eraser, held from its down to
+// its up.
+func (a *nativeActivity) enqueuePointer(pointerType gpucontext.PointerEventType, motion motionEvent, index int) {
+	pointer := motion.pointers[index]
+	scale := convertDensityToScale(a.density)
+	event := gpucontext.PointerEvent{
+		Type:        pointerType,
+		PointerID:   int(pointer.id),
+		X:           float64(pointer.x) / scale,
+		Y:           float64(pointer.y) / scale,
+		Pressure:    pointer.pressure,
+		Width:       float32(float64(pointer.touchMajor) / scale),
+		Height:      float32(float64(pointer.touchMinor) / scale),
+		PointerType: convertToolType(pointer.toolType),
+		IsPrimary:   a.hasPrimaryPointer && pointer.id == a.primaryPointer,
+		Button:      gpucontext.ButtonNone,
+		Timestamp:   time.Duration(motion.eventTime),
+	}
+	button := gpucontext.ButtonLeft
+	buttons := gpucontext.ButtonsLeft
+	if pointer.toolType == toolTypeEraser {
+		button = gpucontext.ButtonEraser
+		buttons = gpucontext.ButtonsEraser
+	}
+	switch {
+	case motion.action&motionActionMask == motionActionHoverMove:
+		event.IsPrimary = true
+	case pointerType == gpucontext.PointerDown:
+		event.Button = button
+		event.Buttons = buttons
+	case pointerType == gpucontext.PointerMove:
+		event.Buttons = buttons
+	case pointerType == gpucontext.PointerUp:
+		event.Button = button
+	}
+	eventType := EventPointerUp
+	switch pointerType {
+	case gpucontext.PointerDown:
+		eventType = EventPointerDown
+	case gpucontext.PointerMove:
+		eventType = EventPointerMove
+	}
+	a.enqueue(Event{Type: eventType, Pointer: event})
+}
+
 // dropQueuedSurfaceCreatedLocked removes an EventSurfaceCreated the app has
 // not popped, and answers whether there was one: the app made no surface on
 // the native window it told of.
@@ -493,4 +627,17 @@ func convertDensityToScale(density int) float64 {
 		return 1
 	}
 	return float64(density) / densityMedium
+}
+
+// convertToolType answers the PointerType of an AMotionEvent tool type: a
+// stylus and an eraser are a pen, a mouse is a mouse, and a finger, or a tool
+// Android does not know, is touch.
+func convertToolType(toolType int32) gpucontext.PointerType {
+	switch toolType {
+	case toolTypeStylus, toolTypeEraser:
+		return gpucontext.PointerTypePen
+	case toolTypeMouse:
+		return gpucontext.PointerTypeMouse
+	}
+	return gpucontext.PointerTypeTouch
 }

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/gogpu/gogpu/internal/platform/eventqueue"
+	"github.com/gogpu/gpucontext"
 )
 
 // A moto g06's display: 1640x720 pixels at 280 dpi, scale 1.75.
@@ -477,5 +478,238 @@ func TestNativeActivityWaitReturnsOnALifecycleEvent(t *testing.T) {
 	case <-returned:
 	case <-time.After(5 * time.Second):
 		t.Fatal("wait blocked with a lifecycle event queued")
+	}
+}
+
+const toolTypeFinger = 1 // AMOTION_EVENT_TOOL_TYPE_FINGER
+
+// finger answers a finger pointer at x, y in pixels, its contact 35x17.5
+// pixels: 20x10 DIP at the test's scale, 1.75.
+func finger(id int32, x, y float32) motionPointer {
+	return motionPointer{id: id, toolType: toolTypeFinger, x: x, y: y, pressure: 0.25, touchMajor: 35, touchMinor: 17.5}
+}
+
+// motion answers a motion event of action, for the pointer at index where the
+// action is a down or an up, at eventTime 7 ns.
+func motion(action, index int32, pointers ...motionPointer) motionEvent {
+	return motionEvent{action: action | index<<motionActionPointerIndexShift, eventTime: 7, pointers: pointers}
+}
+
+// pointerEventTypes are the queue's event types of the pointer events: a
+// cancel is an EventPointerUp.
+var pointerEventTypes = map[gpucontext.PointerEventType]EventType{
+	gpucontext.PointerDown:   EventPointerDown,
+	gpucontext.PointerMove:   EventPointerMove,
+	gpucontext.PointerUp:     EventPointerUp,
+	gpucontext.PointerCancel: EventPointerUp,
+}
+
+// pointerEvents answers the events queued, each checked to be a pointer
+// event of the window.
+func pointerEvents(t *testing.T, p *nativeActivityPlatform, window PlatformWindow) []gpucontext.PointerEvent {
+	t.Helper()
+	var pointers []gpucontext.PointerEvent
+	for _, event := range drain(p) {
+		if event.WindowID != window.ID() {
+			t.Fatalf("event %+v names window %v, want %v", event, event.WindowID, window.ID())
+		}
+		if want := pointerEventTypes[event.Pointer.Type]; event.Type != want {
+			t.Fatalf("a %v is an event of type %v, want %v", event.Pointer.Type, event.Type, want)
+		}
+		pointers = append(pointers, event.Pointer)
+	}
+	return pointers
+}
+
+func TestNativeActivityTouchIsTheFingersPointerEventsInDIP(t *testing.T) {
+	a, _ := newBoundActivity()
+	p, window := openTestPlatform(t, a)
+	drain(p)
+
+	a.reportMotion(motion(motionActionDown, 0, finger(4, testWidth-1, testHeight-1)))
+	a.reportMotion(motion(motionActionMove, 0, finger(4, 0, 0)))
+	a.reportMotion(motion(motionActionUp, 0, finger(4, 0, 0)))
+
+	down := gpucontext.PointerEvent{
+		Type: gpucontext.PointerDown, PointerID: 4, X: (testWidth - 1) / 1.75, Y: (testHeight - 1) / 1.75,
+		Pressure: 0.25, Width: 20, Height: 10, PointerType: gpucontext.PointerTypeTouch, IsPrimary: true,
+		Button: gpucontext.ButtonLeft, Buttons: gpucontext.ButtonsLeft, Timestamp: 7 * time.Nanosecond,
+	}
+	move := gpucontext.PointerEvent{
+		Type: gpucontext.PointerMove, PointerID: 4, Pressure: 0.25, Width: 20, Height: 10,
+		PointerType: gpucontext.PointerTypeTouch, IsPrimary: true,
+		Button: gpucontext.ButtonNone, Buttons: gpucontext.ButtonsLeft, Timestamp: 7 * time.Nanosecond,
+	}
+	up := gpucontext.PointerEvent{
+		Type: gpucontext.PointerUp, PointerID: 4, Pressure: 0.25, Width: 20, Height: 10,
+		PointerType: gpucontext.PointerTypeTouch, IsPrimary: true,
+		Button: gpucontext.ButtonLeft, Timestamp: 7 * time.Nanosecond,
+	}
+	want := []gpucontext.PointerEvent{down, move, up}
+	if got := pointerEvents(t, p, window); !reflect.DeepEqual(got, want) {
+		t.Fatalf("a finger's down, move to the corner and up =\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+func TestNativeActivityTwoFingersAreTwoPointersTheFirstPrimary(t *testing.T) {
+	a, _ := newBoundActivity()
+	p, window := openTestPlatform(t, a)
+	drain(p)
+
+	first := finger(0, 100, 100)
+	second := finger(1, 200, 200)
+	a.reportMotion(motion(motionActionDown, 0, first))
+	a.reportMotion(motion(motionActionPointerDown, 1, first, second))
+	a.reportMotion(motion(motionActionMove, 0, first, second))
+	a.reportMotion(motion(motionActionPointerUp, 0, first, second))
+	a.reportMotion(motion(motionActionMove, 0, second))
+	a.reportMotion(motion(motionActionUp, 0, second))
+
+	type seen struct {
+		Type      gpucontext.PointerEventType
+		PointerID int
+		IsPrimary bool
+	}
+	want := []seen{
+		{gpucontext.PointerDown, 0, true},
+		{gpucontext.PointerDown, 1, false},
+		{gpucontext.PointerMove, 0, true},
+		{gpucontext.PointerMove, 1, false},
+		{gpucontext.PointerUp, 0, true},
+		{gpucontext.PointerMove, 1, false},
+		{gpucontext.PointerUp, 1, false},
+	}
+	var got []seen
+	for _, event := range pointerEvents(t, p, window) {
+		got = append(got, seen{event.Type, event.PointerID, event.IsPrimary})
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("two fingers, the first lifting first =\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+func TestNativeActivityPointerDownAfterThePrimaryLiftedIsNotPrimary(t *testing.T) {
+	a, _ := newBoundActivity()
+	p, window := openTestPlatform(t, a)
+	drain(p)
+
+	a.reportMotion(motion(motionActionDown, 0, finger(0, 1, 1)))
+	a.reportMotion(motion(motionActionPointerDown, 1, finger(0, 1, 1), finger(1, 2, 2)))
+	a.reportMotion(motion(motionActionPointerUp, 0, finger(0, 1, 1), finger(1, 2, 2)))
+	// Android gives the new finger the lifted one's ID.
+	a.reportMotion(motion(motionActionPointerDown, 0, finger(0, 3, 3), finger(1, 2, 2)))
+	events := pointerEvents(t, p, window)
+	if last := events[len(events)-1]; last.Type != gpucontext.PointerDown || last.IsPrimary {
+		t.Fatalf("a finger down while another is, after the primary lifted = %+v, want a down that is not primary", last)
+	}
+}
+
+func TestNativeActivityCancelCancelsEveryPointerDown(t *testing.T) {
+	a, _ := newBoundActivity()
+	p, window := openTestPlatform(t, a)
+	first := finger(0, 1, 1)
+	second := finger(1, 2, 2)
+	a.reportMotion(motion(motionActionDown, 0, first))
+	a.reportMotion(motion(motionActionPointerDown, 1, first, second))
+	drain(p)
+
+	a.reportMotion(motion(motionActionCancel, 0, first, second))
+	events := pointerEvents(t, p, window)
+	if len(events) != 2 {
+		t.Fatalf("a cancel of two fingers queued %d events, want 2: %+v", len(events), events)
+	}
+	for i, event := range events {
+		if event.Type != gpucontext.PointerCancel || event.PointerID != i || event.Button != gpucontext.ButtonNone || event.Buttons != gpucontext.ButtonsNone {
+			t.Fatalf("cancel event %d = %+v, want finger %d's PointerCancel with no button", i, event, i)
+		}
+	}
+	a.reportMotion(motion(motionActionDown, 0, finger(5, 1, 1)))
+	if events := pointerEvents(t, p, window); !events[0].IsPrimary {
+		t.Fatalf("the first finger down after a cancel = %+v, want it primary", events[0])
+	}
+}
+
+func TestNativeActivityToolTypesArePointerTypes(t *testing.T) {
+	tests := []struct {
+		toolType int32
+		want     gpucontext.PointerType
+		button   gpucontext.Button
+		buttons  gpucontext.Buttons
+	}{
+		{0, gpucontext.PointerTypeTouch, gpucontext.ButtonLeft, gpucontext.ButtonsLeft}, // unknown
+		{toolTypeFinger, gpucontext.PointerTypeTouch, gpucontext.ButtonLeft, gpucontext.ButtonsLeft},
+		{toolTypeStylus, gpucontext.PointerTypePen, gpucontext.ButtonLeft, gpucontext.ButtonsLeft},
+		{toolTypeMouse, gpucontext.PointerTypeMouse, gpucontext.ButtonLeft, gpucontext.ButtonsLeft},
+		{toolTypeEraser, gpucontext.PointerTypePen, gpucontext.ButtonEraser, gpucontext.ButtonsEraser},
+	}
+	for _, tt := range tests {
+		a, _ := newBoundActivity()
+		p, window := openTestPlatform(t, a)
+		drain(p)
+		a.reportMotion(motion(motionActionDown, 0, motionPointer{toolType: tt.toolType}))
+		down := pointerEvents(t, p, window)[0]
+		if down.PointerType != tt.want || down.Button != tt.button || down.Buttons != tt.buttons {
+			t.Errorf("tool type %d's down = %v, %v, %v, want %v, %v, %v",
+				tt.toolType, down.PointerType, down.Button, down.Buttons, tt.want, tt.button, tt.buttons)
+		}
+	}
+}
+
+func TestNativeActivityHoverIsAMoveWithNoButtons(t *testing.T) {
+	a, _ := newBoundActivity()
+	p, window := openTestPlatform(t, a)
+	drain(p)
+
+	a.reportMotion(motion(motionActionHoverMove, 0, motionPointer{id: 0, toolType: toolTypeMouse, x: 175, y: 350}))
+	want := []gpucontext.PointerEvent{{
+		Type: gpucontext.PointerMove, X: 100, Y: 200, PointerType: gpucontext.PointerTypeMouse,
+		IsPrimary: true, Button: gpucontext.ButtonNone, Timestamp: 7 * time.Nanosecond,
+	}}
+	if got := pointerEvents(t, p, window); !reflect.DeepEqual(got, want) {
+		t.Fatalf("a mouse hovering = %+v, want %+v", got, want)
+	}
+}
+
+func TestNativeActivityOtherMotionQueuesNothing(t *testing.T) {
+	a, _ := newBoundActivity()
+	p, _ := openTestPlatform(t, a)
+	drain(p)
+
+	const actionScroll = 8 // AMOTION_EVENT_ACTION_SCROLL
+	a.reportMotion(motion(actionScroll, 0, finger(0, 1, 1)))
+	a.reportMotion(motion(motionActionPointerDown, 3, finger(0, 1, 1))) // an index past the pointers
+	if events := drain(p); len(events) != 0 {
+		t.Fatalf("a scroll and a down of no pointer queued %+v, want nothing", events)
+	}
+}
+
+func TestNativeActivityBackIsHandledAndKeyBrowserBack(t *testing.T) {
+	a, _ := newBoundActivity()
+	p, window := openTestPlatform(t, a)
+	drain(p)
+
+	if !a.reportKey(keyActionDown, keyCodeBack) || !a.reportKey(keyActionUp, keyCodeBack) {
+		t.Fatal("back was left unhandled: the system would finish the activity")
+	}
+	want := []Event{
+		{Type: EventKeyDown, Key: gpucontext.KeyBrowserBack, WindowID: window.ID()},
+		{Type: EventKeyUp, Key: gpucontext.KeyBrowserBack, WindowID: window.ID()},
+	}
+	if got := drain(p); !reflect.DeepEqual(got, want) {
+		t.Fatalf("back down and up = %+v, want %+v", got, want)
+	}
+}
+
+func TestNativeActivityOtherKeysAreTheSystems(t *testing.T) {
+	a, _ := newBoundActivity()
+	p, _ := openTestPlatform(t, a)
+	drain(p)
+
+	const keyCodeVolumeUp = 24 // AKEYCODE_VOLUME_UP
+	if a.reportKey(keyActionDown, keyCodeVolumeUp) {
+		t.Fatal("volume up was handled, want it left to the system")
+	}
+	if events := drain(p); len(events) != 0 {
+		t.Fatalf("volume up queued %+v, want nothing", events)
 	}
 }

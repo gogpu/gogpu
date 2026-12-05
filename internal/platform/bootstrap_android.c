@@ -12,7 +12,6 @@
 #include <android/configuration.h>
 #include <android/input.h>
 #include <android/log.h>
-#include <android/looper.h>
 #include <android/native_activity.h>
 #include <android/native_window.h>
 
@@ -108,27 +107,14 @@ static void onNativeWindowDestroyed(ANativeActivity* activity, ANativeWindow* wi
 	ANativeWindow_release(window);
 }
 
-// drainInput finishes every input event unhandled, after the IME saw it, so
-// the system keeps its own handling of keys and Android reports no stalled
-// input. It is the main looper's callback for the activity's input queue.
-static int drainInput(int fd, int events, void* data) {
-	AInputQueue* queue = data;
-	AInputEvent* event = NULL;
-	while (AInputQueue_getEvent(queue, &event) >= 0) {
-		if (AInputQueue_preDispatchEvent(queue, event)) {
-			continue;
-		}
-		AInputQueue_finishEvent(queue, event, 0);
-	}
-	return 1;
-}
-
+// The input queue is the input thread's, inputthread_android.go: these hand it
+// over and return once the thread attached or detached it.
 static void onInputQueueCreated(ANativeActivity* activity, AInputQueue* queue) {
-	AInputQueue_attachLooper(queue, ALooper_forThread(), 0, drainInput, queue);
+	gogpuInputQueueCreated(queue);
 }
 
 static void onInputQueueDestroyed(ANativeActivity* activity, AInputQueue* queue) {
-	AInputQueue_detachLooper(queue);
+	gogpuInputQueueDestroyed(queue);
 }
 
 static void onContentRectChanged(ANativeActivity* activity, const ARect* rect) {

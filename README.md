@@ -694,7 +694,10 @@ GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="<NDK>/toolchains/llvm/prebuilt/<host
   `BeginFrame` answers `ok=false` meanwhile. `onStop` and `onStart` move `App.Lifecycle` to `AppSuspended` and back to
   `AppRunning`, calling `OnSuspended` and `OnResumed`, and `onLowMemory` calls `OnMemoryWarning`. These events are
   never dropped, however many others queue.
-- **Not yet** — touch and the back key: input events are finished unhandled, so the system keeps its own keys.
+- **Input** — touch, a stylus and a mouse are pointer events, read on an input thread of gogpu's: each finger its own
+  `PointerID`, the first down primary, positions and contact sizes in DIP, and a system gesture that takes the touch a
+  `PointerCancel` for every finger down. Back is `KeyBrowserBack`, always handled, so the system never finishes the
+  activity on its own: the app decides what back means. Every other key is the system's, the volume keys among them.
 
 ---
 
