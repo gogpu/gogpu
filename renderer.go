@@ -2436,9 +2436,10 @@ func (r *Renderer) Destroy() {
 }
 
 // replaceDevice releases the device and what targets and the renderer hold
-// on it, keeping targets' surfaces, and requests a device with deviceRequest
-// from the same adapter or, when it refuses, from a fresh one. On failure it
-// answers the error and leaves no device.
+// on it, keeping targets' surfaces, clears the loss handoff of the device's
+// loss, and requests a device with deviceRequest from the same adapter or,
+// when it refuses, from a fresh one. On failure it answers the error and
+// leaves no device.
 func (r *Renderer) replaceDevice(targets []*RenderTarget) error {
 	r.WaitForGPU()
 	r.DrainDeferredDestroys()
@@ -2446,6 +2447,7 @@ func (r *Renderer) replaceDevice(targets []*RenderTarget) error {
 		ws.releaseDeviceObjects()
 	}
 	r.releaseDevice()
+	r.loss = lossSignal{}
 	var refusal error
 	if r.adapter != nil {
 		if refusal = r.requestDevice(); refusal != nil {

@@ -30,7 +30,8 @@ var (
 	// ErrDeviceLost is returned, or delivered to OnDeviceLost, when the GPU
 	// device is lost and cannot recover. Unlike ErrSurfaceLost (transient,
 	// surface-level), device loss requires a restart: Run returns this error
-	// after the callback.
+	// after the callback. A HostLoop's BeginFrame and EndFrame answer it
+	// until HostLoop.ReplaceDevice.
 	ErrDeviceLost = errors.New("gogpu: GPU device lost")
 
 	// ErrHostLoopStarted is returned by Run while a HostLoop owns the loop,

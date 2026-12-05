@@ -1,8 +1,11 @@
 package gogpu
 
 import (
+	"errors"
 	"fmt"
 	"sync/atomic"
+
+	"github.com/dvoyni/wgpu"
 )
 
 // maxSurfaceRecoverAttempts is the number of consecutive surface-loss episodes
@@ -29,6 +32,10 @@ const maxSurfaceRecoverAttempts = 3
 // dispatch in flight cannot race a re-arm — the worst case is one extra
 // episode observed after the app already saw recovery, which is exactly the
 // next loss.
+//
+// A HostLoop's ReplaceDevice clears the whole signal with the device it
+// replaces, outside a frame and with no render thread running, so a loss of
+// the new device is recorded and delivered again.
 type lossSignal struct {
 	surfaceEpisode atomic.Uint64
 	surfaceErr     atomic.Pointer[error]
@@ -55,9 +62,13 @@ func (r *Renderer) recordSurfaceLost(cause error) {
 
 // recordDeviceLost is called on the render thread when the device is lost. It
 // is terminal: later surface losses are ignored and a pending surface episode
-// is dropped by the consumer's dominance rule.
+// is dropped by the consumer's dominance rule. The error it records is typed
+// as wgpu.ErrDeviceLost as well, where cause is not already.
 func (r *Renderer) recordDeviceLost(cause error) {
 	err := fmt.Errorf("%w: %w", ErrDeviceLost, cause)
+	if !errors.Is(cause, wgpu.ErrDeviceLost) {
+		err = fmt.Errorf("%w: %w: %w", ErrDeviceLost, wgpu.ErrDeviceLost, cause)
+	}
 	if r.loss.deviceErr.Swap(&err) != nil {
 		return
 	}

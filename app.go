@@ -235,7 +235,7 @@ func (a *App) OnSurfaceLost(fn func(err error)) *App {
 
 // OnDeviceLost registers a callback invoked when the GPU device is lost and
 // cannot recover. The delivered error satisfies errors.Is(err, ErrDeviceLost)
-// and carries the backend cause.
+// and errors.Is(err, wgpu.ErrDeviceLost), and carries the backend cause.
 //
 // Per-backend coverage: device loss is reported where the backend exposes it —
 // today the DX12 health check (DEVICE_REMOVED diagnostics) and any backend
@@ -247,7 +247,8 @@ func (a *App) OnSurfaceLost(fn func(err error)) *App {
 // The callback runs once, on the event-loop goroutine, before Run returns; it
 // must not block. After Run returns that error the App is not re-runnable —
 // restarting means a new process (an in-place restart would be a separate,
-// later addition).
+// later addition). Under a HostLoop it runs in PumpEvents, once for each
+// device lost, and HostLoop.ReplaceDevice replaces the device in place.
 func (a *App) OnDeviceLost(fn func(err error)) *App {
 	a.onDeviceLost = fn
 	return a

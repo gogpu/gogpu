@@ -4,6 +4,7 @@
 package gogpu
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"sync/atomic"
@@ -130,9 +131,11 @@ func (loop *HostLoop) RequestDevice(features gputypes.Features, limits *gputypes
 // as a host does once a frame or a submit answered wgpu.ErrDeviceLost. The
 // new device has RequestDevice's features and limits, from the same adapter
 // or, when it refuses, from a fresh one, and GPUContextProvider answers it.
-// The host creates its own objects again on the new device. A replacement
-// that fails returns the error and leaves no device: BeginFrame answers an
-// error until a later ReplaceDevice succeeds.
+// The host creates its own objects again on the new device. The lost
+// device's loss goes with it, so a loss of the new device is answered and
+// delivered to OnDeviceLost again. A replacement that fails returns the
+// error and leaves no device: BeginFrame answers an error until a later
+// ReplaceDevice succeeds.
 //
 // It must be called after RequestDevice, outside a frame, on Start's thread.
 func (loop *HostLoop) ReplaceDevice() error {
@@ -189,8 +192,13 @@ func (loop *HostLoop) NewWindow(config Config) (*Window, error) {
 // outside ASCII, once for every text-input callback. Its first pumps also
 // resolve the system functions they call and grow its buffers to their
 // largest size; neither recurs.
+//
+// It then delivers the loss gogpu recorded since the last pump to
+// App.OnSurfaceLost or App.OnDeviceLost, as Run's loop does after each
+// frame: OnDeviceLost fires once for each device lost.
 func (loop *HostLoop) PumpEvents() {
 	loop.app.processEventsMultiThread()
+	loop.app.deliverLossCallbacks()
 }
 
 // Running reports whether the app is still running: false once Quit was
@@ -232,6 +240,13 @@ func (loop *HostLoop) ConsumeRedrawRequest() bool {
 // too; wgpu.ErrSurfaceLost; wgpu.ErrTimeout; wgpu.ErrDeviceLost. The host
 // skips the frame and tries again next tick.
 //
+// Once gogpu has recorded the device lost, at one of its own submits, at
+// the device's health check after one, or when a surface failed to recover
+// three times in a row, BeginFrame answers that loss for any window, typed
+// as wgpu.ErrDeviceLost and ErrDeviceLost, until ReplaceDevice. A loss
+// escalated from a surface's also wraps the surface's error, so a host
+// checks for wgpu.ErrDeviceLost before wgpu.ErrSurfaceLost.
+//
 // On Windows a minimized window reports a zero size, as its WM_SIZE says,
 // so BeginFrame returns ok=false and no error, configuring nothing, until
 // the window is restored. EndFrame may answer wgpu.ErrSurfaceOutdated for
@@ -244,6 +259,9 @@ func (loop *HostLoop) ConsumeRedrawRequest() bool {
 // called once for every BeginFrame that returned ok=true.
 func (loop *HostLoop) BeginFrame(window *Window) (*Context, bool, error) {
 	a := loop.app
+	if loss := a.renderer.loss.deviceErr.Load(); loss != nil {
+		return nil, false, *loss
+	}
 	if window == nil || !window.visible || window.surface == nil {
 		return nil, false, nil
 	}
@@ -298,7 +316,9 @@ func (loop *HostLoop) BeginFrame(window *Window) (*Context, bool, error) {
 // it does not log, typed as wgpu types it. When the surface turned out
 // outdated, the error is wgpu.ErrSurfaceOutdated: that one frame is dropped,
 // the surface reconfigured and a redraw requested. A lost surface answers
-// wgpu.ErrSurfaceLost, and the next BeginFrame reconfigures it.
+// wgpu.ErrSurfaceLost, and the next BeginFrame reconfigures it. A device
+// loss gogpu recorded during the frame is answered as BeginFrame answers
+// it, joined with the present's own error.
 func (loop *HostLoop) EndFrame(context *Context) error {
 	a := loop.app
 	ws := context.surface
@@ -311,6 +331,9 @@ func (loop *HostLoop) EndFrame(context *Context) error {
 	a.renderer.pollSubmissions()
 	popFramePool(loop.framePool)
 	loop.framePool = 0
+	if loss := a.renderer.loss.deviceErr.Load(); loss != nil {
+		return errors.Join(*loss, err)
+	}
 	return err
 }
 
