@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Dependencies: naga v0.22.7 → v0.22.8.** The validator now refuses entry point arguments/results and struct
+  members without bindings (Rust parity) and enforces the `@blend_src` struct rules; the MSL change touches a
+  previously broken shape only. gogpu's own shaders (quad, blit, overlay, triangle) compile and the full suite,
+  golden image tests included, passes on the stricter validator. Its Go floor stays 1.25.
+
 ## [0.56.0] - 2026-11-26
 
 ### Added

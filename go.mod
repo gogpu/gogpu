@@ -12,5 +12,5 @@ require (
 
 require (
 	github.com/go-webgpu/webgpu v0.5.5 // indirect
-	github.com/gogpu/naga v0.22.7 // indirect
+	github.com/gogpu/naga v0.22.8 // indirect
 )
