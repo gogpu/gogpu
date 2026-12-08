@@ -96,8 +96,8 @@ Then open a PR on GitHub.
 - [ ] Code is formatted (`gofmt -l .` returns nothing)
 - [ ] Documentation updated (if applicable)
 - **Don't edit `CHANGELOG.md`.** The maintainer writes the entry under `[Unreleased]` with your credit (`(#123, by
-  @you)`) when merging, so entries are written once and in one voice — and no two PRs conflict on the same
-  `[Unreleased]` section. Write the user-visible summary in your PR description instead.
+  @you)`) — as a separate commit or at release preparation — so entries are written once and in one voice and no
+  two PRs conflict on the `[Unreleased]` section. Write the user-visible summary in your PR description instead.
 
 ### PR Title Format
 
