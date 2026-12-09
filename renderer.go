@@ -2027,6 +2027,8 @@ func (r *Renderer) drawTexturedQuad(ws *RenderTarget, tex *Texture, opts DrawTex
 // that already-compiled pipelines (triangle, textured-quad) remain valid
 // without re-creation.
 //
+// It may be called from OnDraw: the frame in progress is left untouched.
+//
 // Not safe for concurrent use with the same renderer instance.
 func (r *Renderer) RenderToImage(width, height int, draw func(*Context)) (*image.RGBA, error) {
 	if r.device == nil {
@@ -2075,8 +2077,13 @@ func (r *Renderer) RenderToImage(width, height int, draw func(*Context)) (*image
 		frameStarted: true,
 	}
 	defer synthetic.releaseTexQuadUniformChunks()
-	r.primary = synthetic
-	defer func() { r.primary = prevPrimary }()
+	// Draw calls resolve their target through activeSurface, which prefers
+	// currentSurface: inside OnDraw that is the window, so it must point at
+	// the synthetic target too, or the draws land in the window frame and the
+	// returned image is empty.
+	prevCurrent := r.currentSurface
+	r.primary, r.currentSurface = synthetic, synthetic
+	defer func() { r.primary, r.currentSurface = prevPrimary, prevCurrent }()
 
 	ctx := newContext(r, 1.0)
 	draw(ctx)
