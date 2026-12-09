@@ -1,7 +1,7 @@
 package input
 
 import (
-	"sync"
+	"sync/atomic"
 )
 
 // Key represents a keyboard key.
@@ -136,12 +136,22 @@ const (
 	KeyCount // Number of keys
 )
 
+// keyWords is the number of 64-bit words that hold one bit per Key.
+const keyWords = (int(KeyCount) + 63) / 64
+
+// keyBits is a lock-free set of keys, one bit per Key.
+type keyBits [keyWords]atomic.Uint64
+
+func (b *keyBits) has(key Key) bool {
+	return b[key/64].Load()&(1<<(key%64)) != 0
+}
+
 // KeyboardState holds keyboard input state.
-// All methods are thread-safe.
+// All methods are thread-safe and lock-free: the platform thread writes
+// while the game loop polls, and neither ever waits for the other.
 type KeyboardState struct {
-	mu       sync.RWMutex
-	current  [KeyCount]bool
-	previous [KeyCount]bool
+	current  keyBits
+	previous keyBits
 }
 
 func newKeyboardState() KeyboardState {
@@ -151,53 +161,49 @@ func newKeyboardState() KeyboardState {
 // SetKey sets key state (called by platform layer).
 // Thread-safe.
 func (k *KeyboardState) SetKey(key Key, pressed bool) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if key < KeyCount {
-		k.current[key] = pressed
+	if key >= KeyCount {
+		return
+	}
+	w, bit := &k.current[key/64], uint64(1)<<(key%64)
+	if pressed {
+		w.Or(bit)
+	} else {
+		w.And(^bit)
 	}
 }
 
 // Pressed returns true if key is currently pressed.
 // Thread-safe.
 func (k *KeyboardState) Pressed(key Key) bool {
-	k.mu.RLock()
-	defer k.mu.RUnlock()
 	if key >= KeyCount {
 		return false
 	}
-	return k.current[key]
+	return k.current.has(key)
 }
 
 // JustPressed returns true if key was just pressed this frame.
 // Thread-safe.
 func (k *KeyboardState) JustPressed(key Key) bool {
-	k.mu.RLock()
-	defer k.mu.RUnlock()
 	if key >= KeyCount {
 		return false
 	}
-	return k.current[key] && !k.previous[key]
+	return k.current.has(key) && !k.previous.has(key)
 }
 
 // JustReleased returns true if key was just released this frame.
 // Thread-safe.
 func (k *KeyboardState) JustReleased(key Key) bool {
-	k.mu.RLock()
-	defer k.mu.RUnlock()
 	if key >= KeyCount {
 		return false
 	}
-	return !k.current[key] && k.previous[key]
+	return !k.current.has(key) && k.previous.has(key)
 }
 
 // AnyPressed returns true if any key is pressed.
 // Thread-safe.
 func (k *KeyboardState) AnyPressed() bool {
-	k.mu.RLock()
-	defer k.mu.RUnlock()
-	for _, pressed := range k.current {
-		if pressed {
+	for i := range k.current {
+		if k.current[i].Load() != 0 {
 			return true
 		}
 	}
@@ -207,17 +213,15 @@ func (k *KeyboardState) AnyPressed() bool {
 // Modifier returns true if a modifier key is pressed.
 // Thread-safe.
 func (k *KeyboardState) Modifier(mod Modifier) bool {
-	k.mu.RLock()
-	defer k.mu.RUnlock()
 	switch mod {
 	case ModShift:
-		return k.current[KeyShiftLeft] || k.current[KeyShiftRight]
+		return k.current.has(KeyShiftLeft) || k.current.has(KeyShiftRight)
 	case ModControl:
-		return k.current[KeyControlLeft] || k.current[KeyControlRight]
+		return k.current.has(KeyControlLeft) || k.current.has(KeyControlRight)
 	case ModAlt:
-		return k.current[KeyAltLeft] || k.current[KeyAltRight]
+		return k.current.has(KeyAltLeft) || k.current.has(KeyAltRight)
 	case ModSuper:
-		return k.current[KeySuperLeft] || k.current[KeySuperRight]
+		return k.current.has(KeySuperLeft) || k.current.has(KeySuperRight)
 	}
 	return false
 }
@@ -228,19 +232,19 @@ func (k *KeyboardState) Modifier(mod Modifier) bool {
 // stay pressed with its release event lost.
 // Thread-safe.
 func (k *KeyboardState) Reset() {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	k.current = [KeyCount]bool{}
-	k.previous = [KeyCount]bool{}
+	for i := range k.current {
+		k.current[i].Store(0)
+		k.previous[i].Store(0)
+	}
 }
 
 // UpdateFrame advances the keyboard state to the next frame.
 // Call this once per frame before processing new events.
-// Thread-safe.
+// Thread-safe. Each key's bit is copied atomically.
 func (k *KeyboardState) UpdateFrame() {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	k.previous = k.current
+	for i := range k.current {
+		k.previous[i].Store(k.current[i].Load())
+	}
 }
 
 // Modifier represents keyboard modifiers.
