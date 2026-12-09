@@ -562,6 +562,11 @@ func (a *App) startRunLoop() {
 // events when idle, processes platform events, ticks onUpdate, and draws
 // a frame when the three-mode state detection (ADR-023) calls for one.
 func (a *App) runFrame() {
+	// Reset the public input event queue (ADR-058) once per frame, reusing the
+	// backing array. Events processed while waiting for the frame gate
+	// accumulate until onUpdate.
+	a.inputEvents = a.inputEvents[:0]
+
 	continuousRender := a.config.ContinuousRender
 	animating := a.animations.IsAnimating()
 	invalidated := a.invalidator.Consume()
@@ -569,6 +574,8 @@ func (a *App) runFrame() {
 	if !continuousRender && !animating && !invalidated {
 		// IDLE: block on OS events (0% CPU, <1ms response)
 		a.manager.WaitEvents()
+	} else if continuousRender || invalidated {
+		a.waitForFrameGate()
 	}
 
 	// Process all pending platform events.
@@ -622,6 +629,19 @@ func (a *App) runFrame() {
 	}
 
 	a.deliverLossCallbacks()
+}
+
+// waitForFrameGate blocks while a frame is due but the compositor still holds
+// the previous one (Wayland frame callback pending), so OnDraw would be
+// skipped. Without it the loop spun: it burned a core and ran onUpdate
+// thousands of times per drawn frame. Events that arrive meanwhile are
+// processed; Quit, window close and device loss end the wait.
+func (a *App) waitForFrameGate() {
+	for !a.frameCallbackReady() && a.running.Load() && a.deviceLostErr == nil &&
+		(a.platWindow == nil || !a.platWindow.ShouldClose()) {
+		a.manager.WaitEvents()
+		a.processEventsMultiThread()
+	}
 }
 
 // deliverLossCallbacks hands the renderer's pending loss to the App callbacks
@@ -853,9 +873,6 @@ func (a *App) initRenderer(platWindow platform.PlatformWindow) error {
 // This matches the winit/Flutter/Qt pattern: platform layer delivers events,
 // handlers decide whether to invalidate, render loop never guesses.
 func (a *App) processEventsMultiThread() {
-	// Reset public input event queue (ADR-058). Reuse backing array.
-	a.inputEvents = a.inputEvents[:0]
-
 	// Collect all events first, then process.
 	// This allows us to coalesce resize events.
 	var lastResize *platform.Event
