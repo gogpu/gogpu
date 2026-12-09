@@ -627,6 +627,10 @@ func (r *Renderer) ResizeSurface(ws *RenderTarget, width, height int) {
 	ws.resize(width, height, r.device, r.adapter)
 }
 
+// configureRenderTargetFn configures a surface on resize; replaced in tests,
+// which have no device to configure with.
+var configureRenderTargetFn = (*RenderTarget).configure
+
 // resize handles window resize for this surface.
 func (ws *RenderTarget) resize(width, height int, device *wgpu.Device, adapter *wgpu.Adapter) {
 	if width <= 0 || height <= 0 {
@@ -641,7 +645,11 @@ func (ws *RenderTarget) resize(width, height int, device *wgpu.Device, adapter *
 
 	// Skip no-op resize. ConfigureSurface is expensive (involves device wait idle
 	// and surface reconfiguration), so avoid calling it when dimensions are unchanged.
-	if uint32(width) == ws.width && uint32(height) == ws.height { //nolint:gosec // G115: validated positive above
+	// A surface left unconfigured at the same size still configures: a failed
+	// reconfigure or a minimize leaves it so, and a restore to the same size
+	// has no other path back to a configured surface.
+	sameSize := uint32(width) == ws.width && uint32(height) == ws.height //nolint:gosec // G115: validated positive above
+	if sameSize && (ws.state == SurfaceConfigured || ws.surface == nil) {
 		return
 	}
 
@@ -663,7 +671,7 @@ func (ws *RenderTarget) resize(width, height int, device *wgpu.Device, adapter *
 	ws.releaseCompositionTexture()
 
 	// Configure surface with new dimensions.
-	if err := ws.configure(device, adapter); err != nil {
+	if err := configureRenderTargetFn(ws, device, adapter); err != nil {
 		// Restore old dimensions to keep surface consistent with swapchain.
 		// Next frame will retry with the new size.
 		ws.width = oldWidth
@@ -767,9 +775,7 @@ func (ws *RenderTarget) recoverFromAcquireError(err error, device *wgpu.Device, 
 		slog.Debug("gogpu: surface outdated, reconfiguring", "width", ws.width, "height", ws.height)
 		if ws.width > 0 && ws.height > 0 {
 			if cfgErr := ws.configure(device, adapter); cfgErr != nil {
-				slog.Error("gogpu: reconfigure after outdated failed", "err", cfgErr)
-				ws.state = SurfaceLost
-				ws.noteSurfaceLost(cfgErr)
+				ws.reconfigureFailed(cfgErr)
 			}
 		}
 	case errors.Is(err, wgpu.ErrSurfaceLost):
@@ -782,6 +788,24 @@ func (ws *RenderTarget) recoverFromAcquireError(err error, device *wgpu.Device, 
 			_ = ws.configure(device, adapter)
 		}
 	}
+}
+
+// reconfigureFailed handles a reconfigure after an outdated surface that
+// failed. ErrSurfaceZeroArea means the window was minimized and the surface saw
+// the zero extent before the pump read the minimize: the surface waits
+// unconfigured, as a minimize leaves it, and the first frame after the restore
+// configures it again. That is no loss, so nothing reaches OnSurfaceLost or
+// counts toward the escalation to device loss. Any other failure loses the
+// surface. Render-thread only.
+func (ws *RenderTarget) reconfigureFailed(err error) {
+	if errors.Is(err, wgpu.ErrSurfaceZeroArea) {
+		slog.Debug("gogpu: surface has zero area, waiting for restore", "width", ws.width, "height", ws.height)
+		ws.state = SurfaceReady
+		return
+	}
+	slog.Error("gogpu: reconfigure after outdated failed", "err", err)
+	ws.state = SurfaceLost
+	ws.noteSurfaceLost(err)
 }
 
 // noteSurfaceLost records a surface-loss episode for the app-facing handoff and
@@ -984,9 +1008,7 @@ func (ws *RenderTarget) present() (reconfigured, presented bool) {
 		slog.Debug("gogpu: surface outdated on present, reconfiguring", "width", ws.width, "height", ws.height)
 		if ws.width > 0 && ws.height > 0 {
 			if cfgErr := ws.configure(ws.renderer.device, ws.renderer.adapter); cfgErr != nil {
-				slog.Error("gogpu: reconfigure after outdated failed", "err", cfgErr)
-				ws.state = SurfaceLost
-				ws.noteSurfaceLost(cfgErr)
+				ws.reconfigureFailed(cfgErr)
 				return false, false
 			}
 			return true, false
