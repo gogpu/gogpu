@@ -381,9 +381,11 @@ func BenchmarkDrawTexturedQuadsSharedFrameEncoder(b *testing.B) {
 				}
 				target.submitFrameEncoder(target.renderer)
 				target.renderer.pollSubmissions()
-				target.releaseTexQuadUniformChunks()
+				// The frame boundary of the app loop (prepareLazyAcquire).
+				target.recycleTexQuadUniformChunks()
 			}
 			b.StopTimer()
+			target.releaseTexQuadUniformChunks()
 
 			counts := rec.Counts()
 			if counts.Encoders != b.N {
