@@ -24,6 +24,13 @@ on:
     branches:
       - main
 
+# Superseded PR runs must not hold the scarce runner pool: a new push to the
+# same PR cancels the run it replaced. Main pushes are never cancelled — their
+# run is the evidence a tag and a release rest on.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
   id-token: write  # Required for Codecov OIDC token
@@ -98,7 +105,12 @@ jobs:
       # (gogpu/ui#247, run 42469289570, 2026-11-08).
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS is not here: its two Go versions run sequentially in the single
+        # test-macos job below. Both legs requested the same macos-latest label,
+        # yet the stable one was cancelled with zero steps five times in a row
+        # (2026-12-09) while its oldstable sibling was served every time — one
+        # runner slot removes the competing queue entry.
+        os: [ubuntu-latest, windows-latest]
         # The two supported releases. The go.mod minimum is the test-minimum
         # job below, which tests exactly the `go` line we promise importers.
         go-version: [oldstable, stable]
@@ -146,6 +158,57 @@ jobs:
         files: ./coverage.txt
         flags: unittests
         name: codecov-gogpu
+
+  # macOS: both supported Go versions in ONE runner slot, sequentially.
+  # `macos-latest` resolved to `macos-26-arm64` on this account (job 148464588115,
+  # 2026-12-09), so the image is pinned explicitly to keep the arch the tests
+  # already prove. The two separate macOS legs requested the same label, yet the
+  # stable one was cancelled with zero steps five times in a row while its
+  # oldstable sibling was served every time; one job means one queue entry.
+  # Steps run in order, so the stable version is only tested after oldstable
+  # passes — fail-fast per step.
+  test-macos:
+    name: Test - macos-26 - Go oldstable and stable
+    runs-on: macos-26
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Go (oldstable)
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: oldstable
+        cache: true
+
+    - name: Download dependencies
+      run: go mod download
+
+    - name: Run tests (oldstable)
+      shell: bash
+      run: go test -v -count=1 ./...
+
+    - name: Run tests with the race detector (oldstable)
+      shell: bash
+      env:
+        CGO_ENABLED: "1"
+      run: go test -race -count=1 ./...
+
+    - name: Set up Go (stable)
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: stable
+        cache: true
+
+    - name: Run tests (stable)
+      shell: bash
+      run: go test -v -count=1 ./...
+
+    - name: Run tests with the race detector (stable)
+      shell: bash
+      env:
+        CGO_ENABLED: "1"
+      run: go test -race -count=1 ./...
 
   # The go.mod `go` line is a promise to every importer, and this machine never
   # tests it (its toolchain is always >= go1.27.3). This job tests exactly that line.
@@ -404,7 +467,7 @@ jobs:
   required:
     name: Required checks
     if: always()
-    needs: [build, test, test-minimum, golden-tests, lint, lint-targets, formatting, deps]
+    needs: [build, test, test-macos, test-minimum, golden-tests, lint, lint-targets, formatting, deps]
     runs-on: ubuntu-latest
 
     steps:
