@@ -993,6 +993,8 @@ func (a *App) classifyEvent(event *platform.Event, lastResize *platform.Event, s
 			Height:      event.Height,
 		})
 		a.RequestRedraw()
+	case platform.EventMonitorChanged:
+		a.dispatchMonitorChanged(event)
 	case platform.EventDragDrop:
 		if a.onFileDrop != nil {
 			a.onFileDrop(event.DragPaths, event.DragX, event.DragY)
@@ -1000,6 +1002,14 @@ func (a *App) classifyEvent(event *platform.Event, lastResize *platform.Event, s
 		}
 	}
 	return lastResize, secondaryResizes
+}
+
+// dispatchMonitorChanged handles EventMonitorChanged from the platform: it
+// calls the monitor change callback of the window the event names.
+func (a *App) dispatchMonitorChanged(event *platform.Event) {
+	if w := a.windowManager.getByPlatformID(event.WindowID); w != nil && w.onMonitorChange != nil {
+		w.onMonitorChange()
+	}
 }
 
 // dispatchKeyEvent handles EventKeyDown and EventKeyUp from the platform.
@@ -1870,6 +1880,30 @@ func (a *App) IsFullscreen() bool {
 		return a.platWindow.IsFullscreen()
 	}
 	return false
+}
+
+// MonitorSize returns the size in device pixels of the monitor the window is
+// on. ok is false before the window exists or when the platform cannot tell.
+// Window.SetOnMonitorChange tells when the answer changes.
+//
+// Platform support:
+//   - Windows: the monitor holding most of the window, the area SetFullscreen
+//     covers.
+//   - macOS: the screen most of the window is on. SetFullscreen covers all of
+//     it, except on a screen with a camera notch, where fullscreen stops below
+//     the menu bar and is shorter than this.
+//   - Linux/X11: the RandR 1.5 monitor holding most of the window. Without
+//     RandR 1.5, the default X screen, which with several monitors spans all
+//     of them.
+//   - Linux/Wayland: the output the window entered last; ok is false until
+//     the compositor tells, once the window is first drawn.
+//   - Browser: screen.width and screen.height times devicePixelRatio.
+func (a *App) MonitorSize() (width, height int, ok bool) {
+	if a.platWindow == nil {
+		return 0, 0, false
+	}
+	metrics, ok := a.platWindow.MonitorMetrics()
+	return metrics.Width, metrics.Height, ok
 }
 
 // ToggleFullscreen toggles between fullscreen and windowed mode.

@@ -47,6 +47,9 @@ type waylandWindow struct {
 	configured  bool
 	activated   bool    // xdg_toplevel Activated state (window manager focus)
 	lastScale   float64 // DPI scale change detection (ADR-059)
+	// monitor is what the window last reported with EventMonitorChanged,
+	// guarded by eventMu.
+	monitor monitorReport
 
 	// eventMu guards window state fields (shouldClose, maximized, fullscreen,
 	// width, height, savedWidth, savedHeight). The event queue has its own
@@ -339,6 +342,8 @@ func translateX11Event(event x11.PlatformEvent, inner *x11.Platform, windowID Wi
 		return Event{Type: EventDragDrop, DragPaths: event.DragPaths, DragX: event.DragX, DragY: event.DragY, WindowID: windowID}
 	case x11.EventTypeDragLeave:
 		return Event{Type: EventDragLeave, WindowID: windowID}
+	case x11.EventTypeMonitorChanged:
+		return Event{Type: EventMonitorChanged, WindowID: windowID}
 	default:
 		return Event{Type: EventNone}
 	}
@@ -573,6 +578,18 @@ func (w *x11PlatformWindow) SetFullscreen(fullscreen bool) {
 
 func (w *x11PlatformWindow) IsFullscreen() bool {
 	return w.inner().IsFullscreen()
+}
+
+// MonitorMetrics answers the size of the RandR 1.5 monitor holding most of
+// the window, or without it of the default screen, and the process-wide
+// scale X11 has.
+func (w *x11PlatformWindow) MonitorMetrics() (MonitorMetrics, bool) {
+	inner := w.inner()
+	width, height, ok := inner.MonitorSize()
+	if !ok {
+		return MonitorMetrics{}, false
+	}
+	return MonitorMetrics{Width: width, Height: height, Scale: inner.ScaleFactor()}, true
 }
 
 func (w *x11PlatformWindow) SetHeaderAlignment(_ int) {} // X11 title bar is compositor-controlled
@@ -846,6 +863,14 @@ func (w *waylandPlatformWindow) IsFullscreen() bool {
 	return w.platform.IsFullscreen()
 }
 
+// MonitorMetrics answers the current mode of the output the window entered
+// last, and the surface's preferred fractional scale where the compositor
+// offers one, else the output's integer scale. It is unknown before the
+// window enters an output.
+func (w *waylandPlatformWindow) MonitorMetrics() (MonitorMetrics, bool) {
+	return w.platform.monitorMetricsOf(w.libwayland())
+}
+
 // Close requests this window close.
 func (w *waylandPlatformWindow) Close() {
 	w.platform.CloseWindow()
@@ -1103,6 +1128,11 @@ func (p *waylandPlatform) initSingleConnection(config Config) error { //nolint:g
 	p.libwl = libwl
 	if err := libwl.SetupFractionalScale(fractionalName, fractionalVersion, viewporterName, viewporterVersion); err != nil {
 		logger().Warn("fractional scale setup failed", "err", err)
+	}
+	// The outputs are bound before the surface maps, so the compositor tells
+	// which of them it enters.
+	if err := libwl.TrackOutputs(func() { p.primary.reportMonitorChange(p.monitorMetricsOf(libwl)) }); err != nil {
+		logger().Warn("wayland: output tracking setup failed, the monitor stays unknown", "err", err)
 	}
 
 	// Set initial size on the primary window
@@ -1918,6 +1948,16 @@ func (w *waylandWindow) dispatchKeyEvent(key gpucontext.Key, mods gpucontext.Mod
 func (w *waylandWindow) queueEvent(event Event) {
 	event.WindowID = w.winID
 	w.events.Push(event)
+}
+
+// reportMonitorChange queues EventMonitorChanged when metrics and known
+// differ from what the window last reported.
+func (w *waylandWindow) reportMonitorChange(metrics MonitorMetrics, known bool) {
+	w.eventMu.Lock()
+	defer w.eventMu.Unlock()
+	if w.monitor.record(metrics, known) {
+		w.queueEvent(Event{Type: EventMonitorChanged})
+	}
 }
 
 // startKeyRepeat begins client-side key repeat for the given key (ADR-033).
@@ -2988,6 +3028,25 @@ func (p *waylandPlatform) ScaleFactor() float64 {
 		return p.outputScale
 	}
 	return 1.0
+}
+
+// monitorMetricsOf answers what the output the window libwl connects
+// entered last measures: its current mode, and the surface's preferred
+// fractional scale where the compositor offers one, else the output's
+// integer scale.
+func (p *waylandPlatform) monitorMetricsOf(libwl *wayland.LibwaylandHandle) (MonitorMetrics, bool) {
+	if libwl == nil {
+		return MonitorMetrics{}, false
+	}
+	width, height, outputScale, ok := libwl.SurfaceOutput()
+	if !ok {
+		return MonitorMetrics{}, false
+	}
+	scale := libwl.FractionalScale()
+	if scale <= 0 {
+		scale = float64(outputScale)
+	}
+	return MonitorMetrics{Width: width, Height: height, Scale: scale}, true
 }
 
 // SetCursor changes the mouse cursor shape using wp_cursor_shape_manager_v1.
