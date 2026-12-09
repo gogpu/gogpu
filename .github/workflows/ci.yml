@@ -35,7 +35,15 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # No macOS leg: its steps (`go build ./...` + `go build ./examples/...`;
+        # the js/wasm step is ubuntu-only) are fully covered by the macOS Test
+        # legs, whose `go test ./...` compiles every root-module package,
+        # examples included. macOS runners are also the scarce queue that kept
+        # cancelling this job with zero steps in 2026-12 (P3-CI-005), costing a
+        # re-run per green main/PR. The nested example modules (examples/ime-check,
+        # examples/mandelbrot) are covered by neither this job nor the tests,
+        # before or after this change.
+        os: [ubuntu-latest, windows-latest]
         go-version: ['1.25']
 
     steps:
