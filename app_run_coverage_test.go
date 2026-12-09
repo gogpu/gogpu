@@ -491,3 +491,85 @@ func TestApp_UntrackResource_RemovesTrackedResource(t *testing.T) {
 
 	app.UntrackResource(closer)
 }
+
+// gateManager is a platform manager whose WaitEvents opens the frame gate
+// after a given number of waits, each wait delivering one key event.
+type gateManager struct {
+	mockManager
+	window      *mockFrameGaterWindow
+	openAfter   int
+	waits       int
+	pendingKeys int
+}
+
+func (m *gateManager) WaitEvents() {
+	m.waits++
+	m.pendingKeys++
+	if m.waits >= m.openAfter {
+		m.window.ready = true
+	}
+}
+
+func (m *gateManager) PollEvents() platform.Event {
+	if m.pendingKeys == 0 {
+		return platform.Event{}
+	}
+	m.pendingKeys--
+	return platform.Event{Type: platform.EventKeyDown, Key: gpucontext.KeyA}
+}
+
+// While the compositor gates the next frame, runFrame must block instead of
+// spinning, run onUpdate once per drawn frame, and keep the input events that
+// arrive during the wait.
+func TestApp_RunFrame_ContinuousWaitsForFrameGate(t *testing.T) {
+	win := &mockFrameGaterWindow{ready: false}
+	mgr := &gateManager{window: win, openAfter: 3}
+	app := &App{
+		manager:       mgr,
+		renderLoop:    &mockRenderLoop{},
+		platWindow:    win,
+		windowManager: newWindowManager(),
+		animations:    &AnimationController{},
+		inputState:    input.New(),
+		config:        Config{ContinuousRender: true},
+		lastFrame:     time.Now(),
+	}
+	app.running.Store(true)
+	app.invalidator = newInvalidator(func() {})
+
+	updates := 0
+	app.onUpdate = func(float64) { updates++ }
+
+	app.runFrame()
+
+	if mgr.waits != 3 {
+		t.Errorf("WaitEvents calls = %d, want 3 (block until the gate opens)", mgr.waits)
+	}
+	if updates != 1 {
+		t.Errorf("onUpdate calls = %d, want 1", updates)
+	}
+	if got := len(app.inputEvents); got != 3 {
+		t.Errorf("input events kept across the wait = %d, want 3", got)
+	}
+}
+
+// Quit while gated ends the wait.
+func TestApp_RunFrame_GateWaitEndsOnQuit(t *testing.T) {
+	win := &mockFrameGaterWindow{ready: false}
+	mgr := &gateManager{window: win, openAfter: 1 << 30}
+	app := &App{
+		manager:       mgr,
+		renderLoop:    &mockRenderLoop{},
+		platWindow:    win,
+		windowManager: newWindowManager(),
+		animations:    &AnimationController{},
+		config:        Config{ContinuousRender: true},
+		lastFrame:     time.Now(),
+	}
+	app.invalidator = newInvalidator(func() {})
+	// running is false: the app has quit.
+	app.runFrame()
+	if mgr.waits != 0 {
+		t.Errorf("WaitEvents calls after Quit = %d, want 0", mgr.waits)
+	}
+}
