@@ -124,6 +124,8 @@ type RenderTarget struct {
 	// texQuadUniformFree holds chunks from completed frames, kept for reuse
 	// so a steady frame loop creates no uniform buffers or bind groups.
 	texQuadUniformFree []texQuadUniformChunk
+	// texQuadUniformScratch stages one run of slots for a single WriteBuffer.
+	texQuadUniformScratch []byte
 
 	// Deferred clear -- eliminates separate Clear render pass.
 	// ClearColor stores the color and sets hasPendingClear=true.
@@ -1266,18 +1268,45 @@ func (ws *RenderTarget) endTexturedQuadPass() error {
 		return fmt.Errorf("gogpu: end textured quad render pass: %w", err)
 	}
 
-	writes := ws.pendingTexQuadUniformWrites
-	for i := range writes {
-		write := &writes[i] // by pointer: a range copy escapes to the heap via write.data[:]
-		if err := ws.renderer.device.Queue().WriteBuffer(write.buffer, uint64(write.offset), write.data[:]); err != nil {
-			ws.pendingTexQuadUniformWrites = ws.pendingTexQuadUniformWrites[:0]
-			ws.abortTexturedQuadPassState()
-			ws.discardFrameEncoder()
-			return fmt.Errorf("gogpu: WriteBuffer uniform failed: %w", err)
-		}
+	if err := ws.flushTexQuadUniformWrites(); err != nil {
+		ws.pendingTexQuadUniformWrites = ws.pendingTexQuadUniformWrites[:0]
+		ws.abortTexturedQuadPassState()
+		ws.discardFrameEncoder()
+		return fmt.Errorf("gogpu: WriteBuffer uniform failed: %w", err)
 	}
 	ws.pendingTexQuadUniformWrites = ws.pendingTexQuadUniformWrites[:0]
 	ws.texturedQuadPassConsumedClear = false
+	return nil
+}
+
+// flushTexQuadUniformWrites uploads the pass's quad uniforms with one
+// WriteBuffer per run of consecutive slots in the same chunk, instead of one
+// per quad: each WriteBuffer becomes a staging copy and a barrier, so a
+// 64-quad chunk now costs one of each. The gaps between slots are padding the
+// shader never reads.
+func (ws *RenderTarget) flushTexQuadUniformWrites() error {
+	writes := ws.pendingTexQuadUniformWrites
+	queue := ws.renderer.device.Queue()
+	for start := 0; start < len(writes); {
+		end := start + 1
+		for end < len(writes) && writes[end].buffer == writes[start].buffer &&
+			writes[end].offset > writes[end-1].offset {
+			end++
+		}
+		base := writes[start].offset
+		size := int(writes[end-1].offset-base) + texQuadUniformSize
+		if cap(ws.texQuadUniformScratch) < size {
+			ws.texQuadUniformScratch = make([]byte, size)
+		}
+		buf := ws.texQuadUniformScratch[:size]
+		for i := start; i < end; i++ {
+			copy(buf[writes[i].offset-base:], writes[i].data[:])
+		}
+		if err := queue.WriteBuffer(writes[start].buffer, uint64(base), buf); err != nil {
+			return err
+		}
+		start = end
+	}
 	return nil
 }
 
