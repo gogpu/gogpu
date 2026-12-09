@@ -627,6 +627,10 @@ func (r *Renderer) ResizeSurface(ws *RenderTarget, width, height int) {
 	ws.resize(width, height, r.device, r.adapter)
 }
 
+// configureRenderTargetFn configures a surface on resize; replaced in tests,
+// which have no device to configure with.
+var configureRenderTargetFn = (*RenderTarget).configure
+
 // resize handles window resize for this surface.
 func (ws *RenderTarget) resize(width, height int, device *wgpu.Device, adapter *wgpu.Adapter) {
 	if width <= 0 || height <= 0 {
@@ -641,7 +645,11 @@ func (ws *RenderTarget) resize(width, height int, device *wgpu.Device, adapter *
 
 	// Skip no-op resize. ConfigureSurface is expensive (involves device wait idle
 	// and surface reconfiguration), so avoid calling it when dimensions are unchanged.
-	if uint32(width) == ws.width && uint32(height) == ws.height { //nolint:gosec // G115: validated positive above
+	// A surface left unconfigured at the same size still configures: a failed
+	// reconfigure or a minimize leaves it so, and a restore to the same size
+	// has no other path back to a configured surface.
+	sameSize := uint32(width) == ws.width && uint32(height) == ws.height //nolint:gosec // G115: validated positive above
+	if sameSize && (ws.state == SurfaceConfigured || ws.surface == nil) {
 		return
 	}
 
@@ -663,7 +671,7 @@ func (ws *RenderTarget) resize(width, height int, device *wgpu.Device, adapter *
 	ws.releaseCompositionTexture()
 
 	// Configure surface with new dimensions.
-	if err := ws.configure(device, adapter); err != nil {
+	if err := configureRenderTargetFn(ws, device, adapter); err != nil {
 		// Restore old dimensions to keep surface consistent with swapchain.
 		// Next frame will retry with the new size.
 		ws.width = oldWidth

@@ -181,3 +181,52 @@ func TestReconfigureFailed_OtherErrorLosesSurface(t *testing.T) {
 		t.Errorf("a failed reconfigure recorded surface loss %v, want one matching ErrSurfaceLost", surfaceErr)
 	}
 }
+
+// A reconfigure that fails with ErrSurfaceZeroArea leaves the surface
+// unconfigured at its old size. The restore arrives as a resize to that same
+// size, and nothing else configures the surface again, so the resize must.
+func TestResize_SameSizeConfiguresUnconfiguredSurface(t *testing.T) {
+	configures := 0
+	old := configureRenderTargetFn
+	configureRenderTargetFn = func(*RenderTarget, *wgpu.Device, *wgpu.Adapter) error {
+		configures++
+		return nil
+	}
+	t.Cleanup(func() { configureRenderTargetFn = old })
+
+	ws := &RenderTarget{
+		renderer: &Renderer{},
+		surface:  &wgpu.Surface{},
+		state:    SurfaceConfigured,
+		width:    800,
+		height:   600,
+	}
+	ws.reconfigureFailed(fmt.Errorf("configure: %w", wgpu.ErrSurfaceZeroArea))
+
+	ws.resize(800, 600, nil, nil)
+
+	if configures != 1 {
+		t.Errorf("a same-size resize of an unconfigured surface configured it %d times, want 1", configures)
+	}
+	if ws.state != SurfaceConfigured {
+		t.Errorf("state after the same-size resize: got %v, want SurfaceConfigured", ws.state)
+	}
+}
+
+func TestResize_SameSizeSkipsConfiguredSurface(t *testing.T) {
+	configures := 0
+	old := configureRenderTargetFn
+	configureRenderTargetFn = func(*RenderTarget, *wgpu.Device, *wgpu.Adapter) error {
+		configures++
+		return nil
+	}
+	t.Cleanup(func() { configureRenderTargetFn = old })
+
+	ws := &RenderTarget{surface: &wgpu.Surface{}, state: SurfaceConfigured, width: 800, height: 600}
+
+	ws.resize(800, 600, nil, nil)
+
+	if configures != 0 {
+		t.Errorf("a same-size resize of a configured surface configured it %d times, want 0", configures)
+	}
+}
