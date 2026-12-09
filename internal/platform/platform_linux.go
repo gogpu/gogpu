@@ -734,10 +734,10 @@ func (w *waylandPlatformWindow) SetMaxSize(width, height int) {
 	}
 }
 
-// RequestSize requests the compositor to resize the window's content area.
-// This is advisory — the compositor may reject it for maximized, fullscreen,
-// or tiled windows. On Wayland the client cannot force a window size; only
-// the compositor decides the final geometry via xdg_toplevel.configure.
+// RequestSize resizes the window's content area. A floating window sets its
+// own size on Wayland; the compositor owns the size of a maximized,
+// fullscreen or tiled window, and can still override it later with an
+// xdg_toplevel.configure.
 func (w *waylandPlatformWindow) RequestSize(width, height int) {
 	wp := w.platform.primary
 	wp.eventMu.Lock()
@@ -754,16 +754,14 @@ func (w *waylandPlatformWindow) RequestSize(width, height int) {
 		return
 	}
 
-	// Temporarily set min==max==desired to signal the compositor. Then
-	// restore 0,0 so the window remains freely resizable after the
-	// compositor applies the requested size.
+	// A floating window chooses its own size on Wayland: the next frame is
+	// drawn at the new size (wp.width/height above), and the window geometry
+	// changes with it, so the compositor learns the size. Setting only the
+	// buffer size left the geometry at the old size, and the compositor's
+	// next configure (on focus change or minimize) put the old size back
+	// (#608).
 	if libwl := w.libwayland(); libwl != nil {
-		libwl.SetMinSize(int32(width), int32(height))
-		libwl.SetMaxSize(int32(width), int32(height))
-		_ = libwl.Flush()
-		libwl.SetMinSize(0, 0)
-		libwl.SetMaxSize(0, 0)
-		_ = libwl.Flush()
+		libwl.RequestContentSize(width, height)
 	}
 }
 
