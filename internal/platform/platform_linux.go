@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux && !android
 
 package platform
 
@@ -18,6 +18,7 @@ import (
 	"github.com/gogpu/gogpu/internal/platform/eventqueue"
 	"github.com/gogpu/gogpu/internal/platform/wayland"
 	"github.com/gogpu/gogpu/internal/platform/x11"
+	"github.com/gogpu/gogpu/internal/platform/xkb"
 	"github.com/gogpu/gpucontext"
 )
 
@@ -26,8 +27,9 @@ import (
 type xkbKeyHandler interface {
 	Ready() bool
 	KeyGetComposedUtf8(keycode uint32) string
+	KeyWithoutModifiers(keycode uint32) uint32
 	KeyRepeats(keycode uint32) bool
-	UpdateMask(modsDepressed, modsLatched, modsLocked, layoutDepressed, layoutLatched, layoutLocked uint32)
+	UpdateMask(modsDepressed, modsLatched, modsLocked, layoutDepressed, layoutLatched, layoutLocked uint32) xkb.LayoutChange
 	SetKeymapFromFD(fd int, size uint32) error
 	Close()
 }
@@ -47,6 +49,9 @@ type waylandWindow struct {
 	configured  bool
 	activated   bool    // xdg_toplevel Activated state (window manager focus)
 	lastScale   float64 // DPI scale change detection (ADR-059)
+	// monitor is what the window last reported with EventMonitorChanged,
+	// guarded by eventMu.
+	monitor monitorReport
 
 	// eventMu guards window state fields (shouldClose, maximized, fullscreen,
 	// width, height, savedWidth, savedHeight). The event queue has its own
@@ -86,6 +91,10 @@ type waylandWindow struct {
 
 	// Cursor mode (0=normal, 1=locked, 2=confined)
 	cursorMode int
+	// cursorModeInForce is the cursor mode the compositor put in force:
+	// Locked from the locked pointer's locked event to its unlocked one,
+	// Confined likewise for the confined pointer, Normal otherwise.
+	cursorModeInForce int
 
 	// Keyboard focus tracking
 	keyboardFocused bool
@@ -339,6 +348,10 @@ func translateX11Event(event x11.PlatformEvent, inner *x11.Platform, windowID Wi
 		return Event{Type: EventDragDrop, DragPaths: event.DragPaths, DragX: event.DragX, DragY: event.DragY, WindowID: windowID}
 	case x11.EventTypeDragLeave:
 		return Event{Type: EventDragLeave, WindowID: windowID}
+	case x11.EventTypeKeyboardLayoutChanged:
+		return Event{Type: EventKeyboardLayoutChanged, WindowID: windowID}
+	case x11.EventTypeMonitorChanged:
+		return Event{Type: EventMonitorChanged, WindowID: windowID}
 	default:
 		return Event{Type: EventNone}
 	}
@@ -357,12 +370,23 @@ func (p *x11Platform) PollEvents() Event {
 	copy(secs, p.secondaries)
 	p.secondaryMu.RUnlock()
 	for _, sec := range secs {
-		if e := translateX11Event(sec.platform.PollEvents(), sec.platform, sec.winID); e.Type != EventNone {
+		if e := pollSecondaryX11(sec); e.Type != EventNone {
 			return e
 		}
 	}
 
 	return Event{Type: EventNone}
+}
+
+// pollSecondaryX11 answers sec's next event, past its layout changes: every
+// connection hears a layout change, and the primary's reports it once.
+func pollSecondaryX11(sec *secondaryX11Conn) Event {
+	for {
+		e := translateX11Event(sec.platform.PollEvents(), sec.platform, sec.winID)
+		if e.Type != EventKeyboardLayoutChanged {
+			return e
+		}
+	}
 }
 
 // waitEventsBudget is the total per-loop-turn time WaitEvents spends polling
@@ -434,12 +458,12 @@ func (p *x11Platform) WakeUp() {
 
 // ClipboardRead reads text from the system clipboard via ICCCM selection protocol.
 func (p *x11Platform) ClipboardRead() (string, error) {
-	return p.inner.ClipboardRead()
+	return p.clipboardConnection().ClipboardRead()
 }
 
 // ClipboardWrite writes text to the system clipboard via ICCCM selection protocol.
 func (p *x11Platform) ClipboardWrite(text string) error {
-	return p.inner.ClipboardWrite(text)
+	return p.clipboardConnection().ClipboardWrite(text)
 }
 
 // SubpixelLayout returns the display's subpixel arrangement for LCD text rendering.
@@ -462,6 +486,16 @@ func (p *x11Platform) FontSmoothing() gpucontext.FontSmoothing {
 		return p.inner.FontSmoothing()
 	}
 	return gpucontext.FontSmoothingGrayscale
+}
+
+// KeyLabel answers the character the active layout prints on key, unshifted,
+// from the primary connection, which reports the layout changes; 0 before
+// the first window opens it.
+func (p *x11Platform) KeyLabel(key gpucontext.Key) rune {
+	if p.inner == nil {
+		return 0
+	}
+	return p.inner.KeyLabel(key)
 }
 
 // DarkMode returns true if the system dark mode is active.
@@ -489,6 +523,21 @@ func (p *x11Platform) Destroy() {
 		sec.platform.Destroy()
 	}
 	p.inner.Destroy()
+}
+
+// clipboardConnection is the connection of a window still open: the first
+// window's while it is, otherwise the earliest secondary's. A selection is
+// owned by a window, so the clipboard needs one.
+func (p *x11Platform) clipboardConnection() *x11.Platform {
+	if p.inner.PrimaryWindow() != 0 {
+		return p.inner
+	}
+	p.secondaryMu.RLock()
+	defer p.secondaryMu.RUnlock()
+	if len(p.secondaries) > 0 {
+		return p.secondaries[0].platform
+	}
+	return p.inner
 }
 
 // --- x11PlatformWindow implements PlatformWindow ---
@@ -538,6 +587,10 @@ func (w *x11PlatformWindow) CursorMode() int                { return w.inner().G
 func (w *x11PlatformWindow) SyncFrame()                     {}
 func (w *x11PlatformWindow) SetModalFrameCallback(_ func()) {}
 
+func (w *x11PlatformWindow) SetCursorPosition(x, y float64) error {
+	return w.inner().SetCursorPosition(x, y)
+}
+
 func (w *x11PlatformWindow) PrepareFrame() PrepareFrameResult {
 	pw, ph := w.inner().GetSize()
 	scale := w.inner().ScaleFactor()
@@ -575,6 +628,18 @@ func (w *x11PlatformWindow) IsFullscreen() bool {
 	return w.inner().IsFullscreen()
 }
 
+// MonitorMetrics answers the size of the RandR 1.5 monitor holding most of
+// the window, or without it of the default screen, and the process-wide
+// scale X11 has.
+func (w *x11PlatformWindow) MonitorMetrics() (MonitorMetrics, bool) {
+	inner := w.inner()
+	width, height, ok := inner.MonitorSize()
+	if !ok {
+		return MonitorMetrics{}, false
+	}
+	return MonitorMetrics{Width: width, Height: height, Scale: inner.ScaleFactor()}, true
+}
+
 func (w *x11PlatformWindow) SetHeaderAlignment(_ int) {} // X11 title bar is compositor-controlled
 
 func (w *x11PlatformWindow) Close() { w.inner().CloseWindow() }
@@ -603,10 +668,12 @@ func (w *x11PlatformWindow) StartDrag(paths []string, done func(DragResult)) {
 	startXDNDDrag(w.inner(), paths, done)
 }
 
-// Destroy tears down a secondary window's independent connection and
-// unregisters it. Primary destruction is handled by platform.Destroy().
+// Destroy closes the window at once. The first window's connection stays
+// open, since the clipboard, the menu and event reads use it; a secondary
+// window's own connection is closed and unregistered.
 func (w *x11PlatformWindow) Destroy() {
 	if w.secondary == nil {
+		w.platform.inner.DestroyWindow()
 		return
 	}
 	p := w.platform
@@ -656,31 +723,11 @@ func (w *waylandPlatformWindow) LogicalSize() (int, int) {
 // On Wayland, configure events report logical size. Physical = logical * scale.
 func (w *waylandPlatformWindow) PhysicalSize() (int, int) {
 	lw, lh := w.LogicalSize()
-	scale := w.ScaleFactor()
-	if scale <= 1.0 {
-		return lw, lh
-	}
-	return int(math.Round(float64(lw) * scale)), int(math.Round(float64(lh) * scale))
+	return physicalSize(lw, lh, w.ScaleFactor())
 }
 
 func (w *waylandPlatformWindow) ScaleFactor() float64 {
-	w.platform.mu.Lock()
-	envScale := w.platform.envScaleFactor
-	outputScale := w.platform.outputScale
-	w.platform.mu.Unlock()
-
-	if envScale > 0 {
-		return envScale
-	}
-	if libwl := w.libwayland(); libwl != nil {
-		if scale := libwl.FractionalScale(); scale > 0 {
-			return scale
-		}
-	}
-	if outputScale > 0 {
-		return outputScale
-	}
-	return 1.0
+	return w.platform.scaleFactorOf(w.libwayland())
 }
 
 func (w *waylandPlatformWindow) ShouldClose() bool {
@@ -747,33 +794,16 @@ func (w *waylandPlatformWindow) RequestSize(width, height int) {
 
 func (w *waylandPlatformWindow) PrepareFrame() PrepareFrameResult {
 	scale := w.ScaleFactor()
+	lw, lh := w.LogicalSize()
 	if libwl := w.libwayland(); libwl != nil && scale > 1.0 {
-		lw, lh := w.LogicalSize()
 		libwl.SetViewportDestination(int32(lw), int32(lh))
 	}
 
-	// Detect scale change (ADR-059).
-	wp := w.platform.primary
-	wp.eventMu.Lock()
-	scaleChanged := wp.lastScale != 0 && wp.lastScale != scale
-	if scaleChanged {
-		// Read size under the same lock. Do NOT call LogicalSize() here:
-		// LogicalSize also acquires eventMu, and sync.Mutex is not reentrant —
-		// that self-deadlocks the render thread on multi-display fractional
-		// scale transitions (issue #448; confirmed via goroutine dump).
-		lw, lh := wp.width, wp.height
-		wp.events.Push(Event{
-			WindowID:    wp.winID,
-			Type:        EventScaleChanged,
-			ScaleFactor: scale,
-			Width:       lw,
-			Height:      lh,
-		})
-	}
-	wp.lastScale = scale
-	wp.eventMu.Unlock()
+	// Detect scale change (ADR-059). The pump detects it too, right after
+	// the dispatch that changes it: whichever sees it first queues it.
+	scaleChanged := w.platform.primary.queueScaleChange(scale)
 
-	pw, ph := w.PhysicalSize()
+	pw, ph := physicalSize(lw, lh, scale)
 	return PrepareFrameResult{
 		ScaleChanged:   scaleChanged,
 		ScaleFactor:    scale,
@@ -792,6 +822,10 @@ func (w *waylandPlatformWindow) SetCursorMode(mode int) {
 
 func (w *waylandPlatformWindow) CursorMode() int {
 	return w.platform.CursorMode()
+}
+
+func (w *waylandPlatformWindow) SetCursorPosition(x, y float64) error {
+	return w.platform.SetCursorPosition(x, y)
 }
 
 // SyncFrame on Wayland requests the next frame callback from the compositor.
@@ -844,6 +878,14 @@ func (w *waylandPlatformWindow) SetFullscreen(fullscreen bool) {
 
 func (w *waylandPlatformWindow) IsFullscreen() bool {
 	return w.platform.IsFullscreen()
+}
+
+// MonitorMetrics answers the current mode of the output the window entered
+// last, and the surface's preferred fractional scale where the compositor
+// offers one, else the output's integer scale. It is unknown before the
+// window enters an output.
+func (w *waylandPlatformWindow) MonitorMetrics() (MonitorMetrics, bool) {
+	return w.platform.monitorMetricsOf(w.libwayland())
 }
 
 // Close requests this window close.
@@ -930,8 +972,11 @@ func (w *waylandPlatformWindow) StartDrag(paths []string, done func(DragResult))
 	}
 }
 
+// Destroy closes the window at once with its own connection. Closing the
+// first window closes the platform's connection, and the next window opened
+// starts a new one.
 func (w *waylandPlatformWindow) Destroy() {
-	// Destruction handled by platform.Destroy()
+	w.platform.destroyFirstWindow()
 }
 
 // --- PlatformManager implementation on waylandPlatform ---
@@ -1104,6 +1149,11 @@ func (p *waylandPlatform) initSingleConnection(config Config) error { //nolint:g
 	if err := libwl.SetupFractionalScale(fractionalName, fractionalVersion, viewporterName, viewporterVersion); err != nil {
 		logger().Warn("fractional scale setup failed", "err", err)
 	}
+	// The outputs are bound before the surface maps, so the compositor tells
+	// which of them it enters.
+	if err := libwl.TrackOutputs(func() { p.primary.reportMonitorChange(p.monitorMetricsOf(libwl)) }); err != nil {
+		logger().Warn("wayland: output tracking setup failed, the monitor stays unknown", "err", err)
+	}
 
 	// Set initial size on the primary window
 	p.primary.width = config.Width
@@ -1132,7 +1182,7 @@ func (p *waylandPlatform) initSingleConnection(config Config) error { //nolint:g
 	}
 
 	// Register input callbacks BEFORE setting up input
-	p.setupInputCallbacks()
+	p.libwl.SetInputCallbacks(p.newInputCallbacks())
 	libwl.SetAsInputHandler()
 
 	// Set up xdg_toplevel listeners (configure, close)
@@ -1335,14 +1385,14 @@ func (p *waylandPlatform) initCSD(config Config) error {
 	return nil
 }
 
-// setupInputCallbacks creates Go-side input callbacks and wires them to
-// the LibwaylandHandle. These callbacks are invoked by goffi from C context.
+// newInputCallbacks creates the Go-side input callbacks the LibwaylandHandle
+// is wired to. These callbacks are invoked by goffi from C context.
 // All per-window state access goes through p.primary.
 //
 //nolint:gocognit,maintidx // callback setup is inherently complex but well-structured per event type
-func (p *waylandPlatform) setupInputCallbacks() {
+func (p *waylandPlatform) newInputCallbacks() *wayland.InputCallbacks {
 	w := p.primary
-	cb := &wayland.InputCallbacks{
+	return &wayland.InputCallbacks{
 		// Pointer events
 		OnPointerEnter: func(serial uint32, x, y float64) {
 			w.pointerMu.Lock()
@@ -1489,16 +1539,7 @@ func (p *waylandPlatform) setupInputCallbacks() {
 		OnPointerAxis:        w.dispatchPointerAxis,
 
 		// Keyboard events
-		OnKeyboardKeymap: func(format uint32, fd int, size uint32) {
-			if format != wayland.KeyboardKeymapFormatXKBV1 {
-				return
-			}
-			if w.xkb != nil {
-				if err := w.xkb.SetKeymapFromFD(fd, size); err != nil {
-					logger().Warn("xkbcommon: failed to load keymap from compositor", "err", err)
-				}
-			}
-		},
+		OnKeyboardKeymap: w.handleKeyboardKeymap,
 		OnKeyboardEnter: func(serial uint32, keys []uint32) {
 			w.pointerMu.Lock()
 			w.keyboardFocused = true
@@ -1545,15 +1586,7 @@ func (p *waylandPlatform) setupInputCallbacks() {
 			}
 		},
 		OnKeyboardModifiers: func(serial, modsDepressed, modsLatched, modsLocked, group uint32) {
-			w.pointerMu.Lock()
-			w.modifiers = evdevModsToModifiers(modsDepressed, modsLocked)
-			w.pointerMu.Unlock()
-
-			// Update xkbcommon state (modifier + layout group tracking).
-			// This enables proper multi-layout keyboard support.
-			if w.xkb != nil {
-				w.xkb.UpdateMask(modsDepressed, modsLatched, modsLocked, 0, 0, group)
-			}
+			w.handleKeyboardModifiers(modsDepressed, modsLatched, modsLocked, group)
 		},
 		OnKeyboardRepeat: func(rate, delay int32) {
 			w.repeatMu.Lock()
@@ -1624,20 +1657,25 @@ func (p *waylandPlatform) setupInputCallbacks() {
 
 		// Pointer constraint events
 		OnLockedPointerLocked: func() {
-			logger().Debug("wayland: pointer lock activated by compositor")
+			w.setCursorModeInForce(1)
 		},
 		OnLockedPointerUnlocked: func() {
-			logger().Debug("wayland: pointer lock deactivated by compositor")
+			w.setCursorModeInForce(0)
+		},
+		OnConfinedPointerConfined: func() {
+			w.setCursorModeInForce(2)
+		},
+		OnConfinedPointerUnconfined: func() {
+			w.setCursorModeInForce(0)
 		},
 		OnRelativePointerMotion: func(timeUs uint64, dx, dy, dxUnaccel, dyUnaccel float64) {
-			// Read cursor mode under pointerMu (SetCursorMode writes under p.mu).
 			w.pointerMu.RLock()
-			mode := w.cursorMode
+			mode := w.cursorModeInForce
 			buttons := w.buttons
 			w.pointerMu.RUnlock()
 
-			// Only dispatch relative motion when in locked mode.
-			// In normal/confined mode, absolute motion events are used.
+			// Only dispatch relative motion while the lock is in force.
+			// Otherwise absolute motion events are used.
 			if mode != 1 {
 				return
 			}
@@ -1743,8 +1781,6 @@ func (p *waylandPlatform) setupInputCallbacks() {
 			}
 		},
 	}
-
-	p.libwl.SetInputCallbacks(cb)
 }
 
 // mapWaylandButton maps a Linux evdev button code to gpucontext.Button.
@@ -1795,6 +1831,33 @@ func (w *waylandWindow) getModifiers() gpucontext.Modifiers {
 	w.pointerMu.RLock()
 	defer w.pointerMu.RUnlock()
 	return w.modifiers
+}
+
+// handleKeyboardKeymap loads the compositor's keymap, an XKB one only, and
+// reports the layout change.
+func (w *waylandWindow) handleKeyboardKeymap(format uint32, fd int, size uint32) {
+	if format != wayland.KeyboardKeymapFormatXKBV1 || w.xkb == nil {
+		return
+	}
+	if err := w.xkb.SetKeymapFromFD(fd, size); err != nil {
+		logger().Warn("xkbcommon: failed to load keymap from compositor", "err", err)
+		return
+	}
+	w.queueEvent(Event{Type: EventKeyboardLayoutChanged})
+}
+
+// handleKeyboardModifiers records the modifiers and the layout group, and
+// reports a layout change when xkb's effective layout changed.
+func (w *waylandWindow) handleKeyboardModifiers(modsDepressed, modsLatched, modsLocked, group uint32) {
+	w.pointerMu.Lock()
+	w.modifiers = evdevModsToModifiers(modsDepressed, modsLocked)
+	w.pointerMu.Unlock()
+
+	// Update xkbcommon state (modifier + layout group tracking).
+	// This enables proper multi-layout keyboard support.
+	if w.xkb != nil && w.xkb.UpdateMask(modsDepressed, modsLatched, modsLocked, 0, 0, group) == xkb.LayoutChanged {
+		w.queueEvent(Event{Type: EventKeyboardLayoutChanged})
+	}
 }
 
 // keycodeToRune converts an evdev keycode to a printable rune.
@@ -1918,6 +1981,42 @@ func (w *waylandWindow) dispatchKeyEvent(key gpucontext.Key, mods gpucontext.Mod
 func (w *waylandWindow) queueEvent(event Event) {
 	event.WindowID = w.winID
 	w.events.Push(event)
+}
+
+// reportMonitorChange queues EventMonitorChanged when metrics and known
+// differ from what the window last reported.
+func (w *waylandWindow) reportMonitorChange(metrics MonitorMetrics, known bool) {
+	w.eventMu.Lock()
+	defer w.eventMu.Unlock()
+	if w.monitor.record(metrics, known) {
+		w.queueEvent(Event{Type: EventMonitorChanged})
+	}
+}
+
+// queueScaleChange reports whether scale differs from the scale the window
+// last had, and if so queues EventScaleChanged and then EventResize at the
+// window's logical size and the physical size scale gives it, so the window's
+// resize callback hears of a change of scale alone. It records scale; the
+// first scale recorded is no change.
+func (w *waylandWindow) queueScaleChange(scale float64) bool {
+	w.eventMu.Lock()
+	defer w.eventMu.Unlock()
+	changed := w.lastScale != 0 && w.lastScale != scale
+	w.lastScale = scale
+	if !changed {
+		return false
+	}
+	// eventMu is held: read the size directly, not through LogicalSize (#448).
+	physicalWidth, physicalHeight := physicalSize(w.width, w.height, scale)
+	w.queueEvent(Event{Type: EventScaleChanged, ScaleFactor: scale, Width: w.width, Height: w.height})
+	w.queueEvent(Event{
+		Type:           EventResize,
+		Width:          w.width,
+		Height:         w.height,
+		PhysicalWidth:  physicalWidth,
+		PhysicalHeight: physicalHeight,
+	})
+	return true
 }
 
 // startKeyRepeat begins client-side key repeat for the given key (ADR-033).
@@ -2750,6 +2849,11 @@ func (p *waylandPlatform) PollEvents() Event {
 		}
 	}
 
+	// A move to an output of another scale changes the fractional scale
+	// during the dispatch, with no configure: report it now, not at the
+	// window's next frame.
+	w.queueScaleChange(p.scaleFactorOf(p.libwl))
+
 	// Return first queued event, or EventNone if empty.
 	if e, ok := w.events.Pop(); ok {
 		return e
@@ -2827,6 +2931,22 @@ func wlOutputSubpixelToLayout(subpixel int32) (gpucontext.SubpixelLayout, bool) 
 	}
 }
 
+// KeyLabel answers the character the active layout of the compositor's
+// keymap prints on key, unshifted, or 0 before the keymap arrives.
+func (p *waylandPlatform) KeyLabel(key gpucontext.Key) rune {
+	w := p.primary
+	if w.xkb == nil || !w.xkb.Ready() || key == gpucontext.KeyUnknown {
+		return 0
+	}
+	for keycode := uint32(0); keycode <= 255; keycode++ {
+		if evdevToKey(keycode) == key {
+			label, _ := x11.KeysymToRune(x11.Keysym(w.xkb.KeyWithoutModifiers(keycode)))
+			return label
+		}
+	}
+	return 0
+}
+
 // DarkMode returns true if the system dark mode is active.
 func (p *waylandPlatform) DarkMode() bool { return detectDarkMode() }
 
@@ -2880,6 +3000,37 @@ func (p *waylandPlatform) Destroy() {
 	if p.display != nil {
 		_ = p.display.Close()
 		p.display = nil
+	}
+}
+
+// destroyFirstWindow closes the connection the first window was opened on,
+// which owns its surface, and starts the first window's state afresh, keeping
+// its key-repeat timer, so the next CreateWindow opens a new connection. A
+// second call does nothing.
+func (p *waylandPlatform) destroyFirstWindow() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.libwl == nil {
+		return
+	}
+	w := p.primary
+	w.cancelAllKeyRepeat()
+	if w.xkb != nil {
+		w.xkb.Close()
+	}
+	p.libwl.Close()
+	p.libwl = nil
+	if p.display != nil {
+		_ = p.display.Close()
+		p.display = nil
+	}
+	p.registry = nil
+	p.primaryWindowID = 0
+	p.primary = &waylandWindow{
+		startTime: time.Now(),
+		events:    eventqueue.New[Event](eventqueue.DefaultCapacity),
+		repeatFd:  w.repeatFd,
 	}
 }
 
@@ -2948,6 +3099,16 @@ func drainPipe(fd int) {
 	}
 }
 
+// physicalSize returns the physical pixel size of a Wayland window of the
+// given logical size at scale: configure events report the logical size, and
+// the physical size is the logical size times the scale.
+func physicalSize(logicalWidth, logicalHeight int, scale float64) (int, int) {
+	if scale <= 1.0 {
+		return logicalWidth, logicalHeight
+	}
+	return int(math.Round(float64(logicalWidth) * scale)), int(math.Round(float64(logicalHeight) * scale))
+}
+
 // detectEnvScaleFactor reads scale factor from environment variables.
 // Checks GDK_SCALE (GNOME/GTK) and QT_SCALE_FACTOR (KDE/Qt).
 // Returns 0 if no env var is set.
@@ -2969,18 +3130,15 @@ func detectEnvScaleFactor() float64 {
 	return 0
 }
 
-// ScaleFactor returns the Wayland DPI scale factor.
-// Uses explicit environment overrides first, then compositor-provided fractional
-// scale, wl_output integer scale, and finally 1.0.
-func (p *waylandPlatform) ScaleFactor() float64 {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
+// scaleFactorOf returns the scale factor ScaleFactor describes, for the
+// window libwl connects. It takes no lock: Init sets the environment's and
+// wl_output's scales once, before any window opens.
+func (p *waylandPlatform) scaleFactorOf(libwl *wayland.LibwaylandHandle) float64 {
 	if p.envScaleFactor > 0 {
 		return p.envScaleFactor
 	}
-	if p.libwl != nil {
-		if scale := p.libwl.FractionalScale(); scale > 0 {
+	if libwl != nil {
+		if scale := libwl.FractionalScale(); scale > 0 {
 			return scale
 		}
 	}
@@ -2988,6 +3146,34 @@ func (p *waylandPlatform) ScaleFactor() float64 {
 		return p.outputScale
 	}
 	return 1.0
+}
+
+// monitorMetricsOf answers what the output the window libwl connects
+// entered last measures: its current mode, and the surface's preferred
+// fractional scale where the compositor offers one, else the output's
+// integer scale.
+func (p *waylandPlatform) monitorMetricsOf(libwl *wayland.LibwaylandHandle) (MonitorMetrics, bool) {
+	if libwl == nil {
+		return MonitorMetrics{}, false
+	}
+	width, height, outputScale, ok := libwl.SurfaceOutput()
+	if !ok {
+		return MonitorMetrics{}, false
+	}
+	scale := libwl.FractionalScale()
+	if scale <= 0 {
+		scale = float64(outputScale)
+	}
+	return MonitorMetrics{Width: width, Height: height, Scale: scale}, true
+}
+
+// ScaleFactor returns the Wayland DPI scale factor.
+// Uses explicit environment overrides first, then compositor-provided fractional
+// scale, wl_output integer scale, and finally 1.0.
+func (p *waylandPlatform) ScaleFactor() float64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.scaleFactorOf(p.libwl)
 }
 
 // SetCursor changes the mouse cursor shape using wp_cursor_shape_manager_v1.
@@ -3102,6 +3288,25 @@ func (p *waylandPlatform) SetCursorMode(mode int) {
 	}
 }
 
+// SetCursorPosition on Wayland can only hint where a locked cursor is: no
+// client may move the cursor. While Locked it sets the locked pointer's
+// position hint, which the compositor may use to put the cursor there when
+// the lock is released; otherwise it returns ErrCursorPositionUnsupported.
+func (p *waylandPlatform) SetCursorPosition(x, y float64) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	w := p.primary
+	w.pointerMu.RLock()
+	mode := w.cursorMode
+	w.pointerMu.RUnlock()
+
+	if mode != 1 || p.libwl == nil || !p.libwl.HasLockedPointer() {
+		return ErrCursorPositionUnsupported
+	}
+	return p.libwl.SetCursorPositionHint(x, y)
+}
+
 // releasePointerConstraints destroys all active pointer constraints and relative pointer.
 // Must be called with p.mu held.
 func (p *waylandPlatform) releasePointerConstraints() {
@@ -3111,14 +3316,27 @@ func (p *waylandPlatform) releasePointerConstraints() {
 	p.libwl.DestroyLockedPointer()
 	p.libwl.DestroyConfinedPointer()
 	p.libwl.DestroyRelativePointer()
+	// The compositor sends no unlocked or unconfined event for a constraint
+	// its client destroys.
+	p.primary.setCursorModeInForce(0)
 }
 
-// CursorMode returns the current cursor mode.
+// CursorMode returns the cursor mode in force: Normal until the compositor
+// activates the requested lock or confinement, and while it deactivates it,
+// as it does while the window lacks the focus.
 func (p *waylandPlatform) CursorMode() int {
 	w := p.primary
 	w.pointerMu.RLock()
 	defer w.pointerMu.RUnlock()
-	return w.cursorMode
+	return w.cursorModeInForce
+}
+
+// setCursorModeInForce keeps mode as the cursor mode the compositor put in
+// force.
+func (w *waylandWindow) setCursorModeInForce(mode int) {
+	w.pointerMu.Lock()
+	w.cursorModeInForce = mode
+	w.pointerMu.Unlock()
 }
 
 // Frameless window support — waylandPlatform

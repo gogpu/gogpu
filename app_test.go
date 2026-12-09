@@ -2,6 +2,7 @@ package gogpu
 
 import (
 	"image"
+	"slices"
 	"testing"
 
 	gpu_types "github.com/gogpu/gogpu/gpu/types"
@@ -587,7 +588,7 @@ func (m *mockRenderLoop) Stop()                                        {}
 func (m *mockRenderLoop) RequestResize(w, h uint32)                    {}
 func (m *mockRenderLoop) ConsumePendingResize() (uint32, uint32, bool) { return 0, 0, false }
 
-func TestApp_CloseSecondaryWindowRecyclesID(t *testing.T) {
+func TestApp_DestroyWindowRecyclesID(t *testing.T) {
 	app := &App{
 		windowManager: newWindowManager(),
 		primaryWindow: nil,
@@ -602,7 +603,7 @@ func TestApp_CloseSecondaryWindowRecyclesID(t *testing.T) {
 	}
 	app.windowManager.add(sec)
 
-	app.closeSecondaryWindow(secID)
+	app.destroyWindow(secID)
 
 	if app.windowManager.get(secID) != nil {
 		t.Fatal("secondary window should be removed from manager")
@@ -717,7 +718,7 @@ func TestApp_OnAnyWindowClosed_Secondary(t *testing.T) {
 	var closedID WindowID
 	app.OnAnyWindowClosed(func(id WindowID) { closedID = id })
 
-	app.closeSecondaryWindow(id)
+	app.destroyWindow(id)
 
 	if closedID != id {
 		t.Errorf("got ID %d, want %d", closedID, id)
@@ -863,6 +864,48 @@ func TestApp_FocusEvent_SetsFocusedWindow(t *testing.T) {
 
 	if app.windowManager.focused != internalID {
 		t.Errorf("focused = %d, want %d", app.windowManager.focused, internalID)
+	}
+}
+
+func TestApp_FocusEvent_ReachesItsWindowAlone(t *testing.T) {
+	app := newTestApp()
+	firstID := platform.NewWindowID()
+	secondID := platform.NewWindowID()
+	first := addTestWindow(app, firstID)
+	second := addTestWindow(app, secondID)
+	var firstReports, secondReports []bool
+	first.SetOnFocus(func(focused bool) { firstReports = append(firstReports, focused) })
+	second.SetOnFocus(func(focused bool) { secondReports = append(secondReports, focused) })
+
+	app.classifyEvent(&platform.Event{Type: platform.EventFocus, WindowID: secondID, Focused: true}, nil, nil)
+	app.classifyEvent(&platform.Event{Type: platform.EventFocus, WindowID: secondID, Focused: false}, nil, nil)
+	app.classifyEvent(&platform.Event{Type: platform.EventFocus, WindowID: firstID, Focused: true}, nil, nil)
+
+	if !slices.Equal(firstReports, []bool{true}) {
+		t.Errorf("first window's focus reports = %v, want [true]", firstReports)
+	}
+	if !slices.Equal(secondReports, []bool{true, false}) {
+		t.Errorf("second window's focus reports = %v, want [true false]", secondReports)
+	}
+}
+
+func TestApp_MonitorChangedEvent_ReachesItsWindowAlone(t *testing.T) {
+	app := newTestApp()
+	firstID := platform.NewWindowID()
+	secondID := platform.NewWindowID()
+	first := addTestWindow(app, firstID)
+	second := addTestWindow(app, secondID)
+	firstCalls := 0
+	secondCalls := 0
+	first.SetOnMonitorChange(func() { firstCalls++ })
+	second.SetOnMonitorChange(func() { secondCalls++ })
+
+	app.classifyEvent(&platform.Event{Type: platform.EventMonitorChanged, WindowID: secondID}, nil, nil)
+	app.classifyEvent(&platform.Event{Type: platform.EventMonitorChanged, WindowID: secondID}, nil, nil)
+	app.classifyEvent(&platform.Event{Type: platform.EventMonitorChanged, WindowID: platform.NewWindowID()}, nil, nil)
+
+	if firstCalls != 0 || secondCalls != 2 {
+		t.Errorf("monitor change calls = %d and %d, want 0 and 2", firstCalls, secondCalls)
 	}
 }
 
@@ -1160,6 +1203,24 @@ func TestAppSetMinMaxSizeNilPlatform(t *testing.T) {
 	}
 	if app.config.MaxWidth != 1920 || app.config.MaxHeight != 1080 {
 		t.Errorf("config MaxSize = %dx%d, want 1920x1080", app.config.MaxWidth, app.config.MaxHeight)
+	}
+}
+
+func TestWindow_DestroyThePrimaryClearsIt(t *testing.T) {
+	mock := &mockWindow{windowID: 1, width: 800, height: 600}
+	wm := newWindowManager()
+	app := &App{windowManager: wm, platWindow: mock, renderLoop: &mockRenderLoop{}}
+	pw := &Window{id: wm.allocate(), platformID: mock.windowID, platWindow: mock, app: app}
+	wm.add(pw)
+	app.primaryWindow = pw
+
+	pw.Destroy()
+
+	if !mock.destroyed {
+		t.Error("Destroy left the primary platform window open")
+	}
+	if app.PrimaryWindow() != nil || app.platWindow != nil {
+		t.Error("Destroy left the primary window as the App's")
 	}
 }
 

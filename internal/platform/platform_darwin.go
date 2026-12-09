@@ -5,6 +5,7 @@ package platform
 import (
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -56,9 +57,20 @@ type darwinWindow struct {
 	physW int
 	physH int
 
-	// Focus tracking: last known key window status for change detection.
+	// monitor is what the window last reported with EventMonitorChanged.
+	monitor monitorReport
+	// screenChanged holds a change of the window's screen, or of a screen's
+	// parameters, until pollEvents reports what it changed. A window starts
+	// with one, so the first poll reports a screen not known at creation.
+	screenChanged bool
+
+	// Focus tracking: last known key window status for change detection. A
+	// window starts unfocused, so the first poll that finds it key reports
+	// its focus, as the other platforms report a window focused at open.
 	lastKeyWindow bool
-	focusInited   bool // true after first pollEvents call
+
+	// cursor applies the cursor mode, released while the window is not key.
+	cursor darwinCursor
 }
 
 // darwinPlatform implements Platform for macOS using Cocoa/AppKit.
@@ -76,10 +88,22 @@ type darwinPlatform struct {
 	pendingMenu []MenuItem
 	hasPending  bool
 
-	// cursorHidden is whether setCursorImpl hid the cursor for CursorNone.
-	// NSCursor counts hides, so it hides once and any other shape unhides.
-	// Touched only on the main thread.
-	cursorHidden bool
+	// keyboardLayout is the layout KeyLabel reads: the one in use at Init,
+	// then the one each input source change brings. Main thread only, as is
+	// keyboardLayoutChanged.
+	keyboardLayout darwin.KeyboardLayout
+	// keyboardLayoutChanged holds a layout change until PollEvents reports it.
+	keyboardLayoutChanged bool
+	// inputSourceObserver reports input source changes from Init to Destroy.
+	inputSourceObserver darwin.InputSourceObserver
+
+	// screenParametersChanged holds a change of a screen's mode or scale, or
+	// of the set of screens, until PollEvents hands it to every window. Main
+	// thread only.
+	screenParametersChanged bool
+	// screenParametersObserver reports screen parameter changes from Init to
+	// Destroy.
+	screenParametersObserver darwin.ScreenParametersObserver
 }
 
 // newPlatformManager returns a PlatformManager for macOS.
@@ -119,6 +143,19 @@ func (p *darwinPlatform) Init() error {
 		p.hasPending = false
 	}
 
+	// The layout is known from the start, so none is reported for it.
+	// Without these KeyLabel answers 0, as on platforms that can't tell.
+	p.keyboardLayout, _ = darwin.CurrentKeyboardLayout()
+	p.inputSourceObserver, _ = darwin.ObserveInputSourceChanges(func() {
+		if layout, err := darwin.CurrentKeyboardLayout(); err == nil {
+			p.updateKeyboardLayout(layout)
+		}
+	})
+	p.screenParametersObserver, _ = darwin.ObserveScreenParameterChanges(func() {
+		p.screenParametersChanged = true
+		darwin.WakeEventLoop()
+	})
+
 	return nil
 }
 
@@ -131,6 +168,8 @@ func (p *darwinPlatform) CreateWindow(config Config) (PlatformWindow, error) {
 		startTime: time.Now(),
 		id:        id,
 		events:    eventqueue.New[Event](eventqueue.DefaultCapacity),
+
+		screenChanged: true,
 	}
 
 	windowConfig := darwin.WindowConfig{
@@ -150,6 +189,9 @@ func (p *darwinPlatform) CreateWindow(config Config) (PlatformWindow, error) {
 		return nil, err
 	}
 	w.window = window
+	w.cursor = darwinCursor{system: windowCursorSystem{window: window}}
+	// The screen the window opens on is known without an event.
+	w.monitor.record(screenMonitorMetrics(window))
 
 	// Create Metal surface for GPU rendering.
 	// Note: Surface is created before window is shown, but drawable size
@@ -176,6 +218,7 @@ func (p *darwinPlatform) CreateWindow(config Config) (PlatformWindow, error) {
 	// by Windows (WM_DROPFILES) and X11 (XDND).
 	contentView := window.ContentView()
 	if !contentView.IsNil() {
+		window.SetContentCursor(darwin.ShapeCursor(0))
 		darwin.SetViewDragHandler(contentView, func(de darwin.DragEvent) {
 			// Y-flip: macOS uses bottom-left origin, we use top-left.
 			// w.config.Height is in logical points, matching macOS coordinates.
@@ -234,11 +277,12 @@ func (p *darwinPlatform) CreateWindow(config Config) (PlatformWindow, error) {
 	}
 
 	dw := &darwinPlatformWindow{
-		platform:  p,
-		id:        id,
-		window:    w.window,
-		owner:     w,
-		frameless: config.Frameless,
+		platform:         p,
+		id:               id,
+		window:           w.window,
+		owner:            w,
+		frameless:        config.Frameless,
+		fullscreenOnShow: config.Fullscreen,
 	}
 
 	if config.MinWidth > 0 || config.MinHeight > 0 {
@@ -251,13 +295,41 @@ func (p *darwinPlatform) CreateWindow(config Config) (PlatformWindow, error) {
 	return dw, nil
 }
 
-// PollEvents processes pending macOS events.
+// PollEvents processes pending macOS events. Each NSEvent is routed to the
+// darwinWindow that owns it, as WaitEvents routes them.
 func (p *darwinPlatform) PollEvents() Event {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
+	// Return queued events first (from previous processing).
 	for _, w := range p.windows {
-		e := w.pollEvents(p.app)
+		if e, ok := w.events.Pop(); ok {
+			return e
+		}
+	}
+
+	// AppKit's events are drained even with no window open: a window
+	// destroyed last leaves the screen only once they are.
+	if p.app != nil {
+		p.app.PollEventsWithHandler(makeEventRouter(p.windows, p.keyWindow()))
+	}
+
+	if p.keyboardLayoutChanged {
+		p.keyboardLayoutChanged = false
+		return Event{Type: EventKeyboardLayoutChanged}
+	}
+
+	if p.screenParametersChanged {
+		p.screenParametersChanged = false
+		for _, w := range p.windows {
+			w.eventMu.Lock()
+			w.screenChanged = true
+			w.eventMu.Unlock()
+		}
+	}
+
+	for _, w := range p.windows {
+		e := w.pollEvents()
 		if e.Type != EventNone {
 			return e
 		}
@@ -269,50 +341,26 @@ func (p *darwinPlatform) PollEvents() Event {
 // all pending events. Uses [NSApp nextEventMatchingMask:untilDate:inMode:dequeue:]
 // with distantFuture, which blocks at kernel level via mach_msg for 0% CPU idle.
 //
-// Each NSEvent is routed to the darwinWindow that owns it via [NSEvent window].
-// This ensures pointer coordinates and event WindowIDs are attributed to the
-// correct window even when a non-key window receives input. Events without an
-// associated NSWindow (key events, system events) fall back to the key window.
+// Each NSEvent is routed to the darwinWindow that owns it, as makeEventRouter
+// describes.
 func (p *darwinPlatform) WaitEvents() {
 	p.mu.RLock()
-	keyWin := p.primary
-	for _, w := range p.windows {
-		if w.window != nil && w != p.primary && w.window.IsKeyWindow() {
-			keyWin = w
-			break
-		}
-	}
+	keyWin := p.keyWindow()
 	// Snapshot the window list for routing — avoids holding mu during dispatch.
 	wins := make([]*darwinWindow, len(p.windows))
 	copy(wins, p.windows)
 	p.mu.RUnlock()
 
-	// Route each event to the window it came from; fall back to keyWin for
-	// events that carry no NSWindow (e.g. keyboard, mouse-exited-screen).
-	routingHandler := func(event darwin.ID, eventType darwin.NSEventType) bool {
-		target := keyWin
-		if nsWin := darwin.GetEventWindow(event); !nsWin.IsNil() {
-			for _, w := range wins {
-				if w.window != nil && w.window.NSID() == nsWin {
-					target = w
-					break
-				}
-			}
-		}
-		target.eventMu.Lock()
-		result := target.handleEvent(event, eventType)
-		target.eventMu.Unlock()
-		return result
-	}
-
 	if p.app != nil {
-		p.app.WaitEventsWithHandler(routingHandler)
+		p.app.WaitEventsWithHandler(makeEventRouter(wins, keyWin))
 	}
 
 	// Check for resize after all events have been processed.
-	keyWin.eventMu.Lock()
-	keyWin.checkResize()
-	keyWin.eventMu.Unlock()
+	if keyWin != nil {
+		keyWin.eventMu.Lock()
+		keyWin.checkResize()
+		keyWin.eventMu.Unlock()
+	}
 }
 
 // WakeUp unblocks WaitEvents from any goroutine by posting a synthetic
@@ -329,38 +377,30 @@ func (p *darwinPlatform) Destroy() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	// Clean up native handlers for all windows before destroying them.
 	for _, w := range p.windows {
-		w.imeMu.Lock()
-		w.imeDestroyed = true
-		w.ime.setEnabled(false)
-		w.imeMu.Unlock()
-		if w.window != nil {
-			cv := w.window.ContentView()
-			if !cv.IsNil() {
-				darwin.ClearViewTextInputHandler(cv)
-				darwin.ClearViewDragHandler(cv)
-			}
-		}
+		w.destroy()
 	}
+	p.windows = nil
+	p.primary = nil
 
-	w := p.primary
-	if w != nil {
-		if w.surface != nil {
-			w.surface.Destroy()
-			w.surface = nil
-		}
-
-		if w.window != nil {
-			w.window.Destroy()
-			w.window = nil
-		}
-	}
+	p.inputSourceObserver.Stop()
+	p.screenParametersObserver.Stop()
 
 	if p.app != nil {
 		p.app.Destroy()
 		p.app = nil
 	}
+}
+
+// KeyLabel answers the character the layout in use prints on key, unshifted:
+// what UCKeyTranslate displays for its virtual key code, with no modifier
+// down. A dead key answers its own character.
+func (p *darwinPlatform) KeyLabel(key gpucontext.Key) rune {
+	keyCode, ok := macKeyCodeOfKey(key)
+	if !ok {
+		return 0
+	}
+	return p.keyboardLayout.Label(keyCode)
 }
 
 // --- darwinPlatformWindow implements PlatformWindow ---
@@ -375,6 +415,11 @@ type darwinPlatformWindow struct {
 	frameless       bool
 	hitTestCallback func(x, y float64) gpucontext.HitTestResult
 	callbackMu      sync.RWMutex
+
+	// fullscreenOnShow holds Config.Fullscreen until the first Show:
+	// toggleFullScreen: puts a hidden window on screen, so a window opened
+	// fullscreen enters fullscreen once it is shown.
+	fullscreenOnShow bool
 }
 
 func (dw *darwinPlatformWindow) ID() WindowID { return dw.id }
@@ -500,13 +545,33 @@ func (dw *darwinPlatformWindow) PrepareFrame() PrepareFrameResult {
 	}
 }
 
+// SetCursor sets the cursor shown while the mouse is over this window's
+// content view and the window is key; each window keeps its own.
 func (dw *darwinPlatformWindow) SetCursor(cursorID int) {
-	dw.platform.setCursorImpl(cursorID)
+	if dw.window != nil {
+		dw.window.SetContentCursor(darwin.ShapeCursor(cursorID))
+	}
 }
 
-func (dw *darwinPlatformWindow) SetCursorMode(int) {}
-func (dw *darwinPlatformWindow) CursorMode() int   { return 0 }
-func (dw *darwinPlatformWindow) SyncFrame()        {}
+// SetCursorMode requests a cursor mode: Locked hides the cursor, detaches it
+// from the mouse and reports relative motion in DeltaX/DeltaY; Confined keeps
+// it visible inside the content area. The mode is released while the window
+// is not key and taken again when it is.
+func (dw *darwinPlatformWindow) SetCursorMode(mode int) { dw.owner.cursor.setMode(mode) }
+
+// CursorMode returns the cursor mode in effect: Normal while the window is not
+// key, whatever was requested.
+func (dw *darwinPlatformWindow) CursorMode() int { return dw.owner.cursor.mode() }
+
+// SetCursorPosition moves the cursor to a point in the content area
+// (CGWarpMouseCursorPosition), which produces no mouse event. While Locked is
+// requested the point is where releasing the lock puts the cursor.
+func (dw *darwinPlatformWindow) SetCursorPosition(x, y float64) error {
+	dw.owner.cursor.setPosition(x, y)
+	return nil
+}
+
+func (dw *darwinPlatformWindow) SyncFrame() {}
 
 func (dw *darwinPlatformWindow) SetFrameless(frameless bool) {
 	dw.frameless = frameless
@@ -577,6 +642,10 @@ func (dw *darwinPlatformWindow) Show() {
 	if surface != nil {
 		surface.UpdateSize()
 	}
+	if dw.fullscreenOnShow {
+		dw.fullscreenOnShow = false
+		dw.SetFullscreen(true)
+	}
 }
 
 // Hide hides the window.
@@ -619,6 +688,11 @@ func (dw *darwinPlatformWindow) IsFullscreen() bool {
 	return false
 }
 
+// MonitorMetrics returns what the screen most of the window is on measures.
+func (dw *darwinPlatformWindow) MonitorMetrics() (MonitorMetrics, bool) {
+	return screenMonitorMetrics(dw.window)
+}
+
 func (dw *darwinPlatformWindow) SetModalFrameCallback(_ func()) {}
 
 func (dw *darwinPlatformWindow) BlitPixels(pixels []byte, width, height int) error {
@@ -656,11 +730,106 @@ func (dw *darwinPlatformWindow) StartDrag(paths []string, done func(DragResult))
 	startDragDarwin(dw.window, paths, done)
 }
 
+// Destroy closes the window at once with its surface. The next window still
+// open becomes the primary. A second Destroy does nothing.
 func (dw *darwinPlatformWindow) Destroy() {
-	// Destruction handled by platform.Destroy()
+	p := dw.platform
+	p.mu.Lock()
+	index := slices.IndexFunc(p.windows, func(w *darwinWindow) bool { return w.id == dw.id })
+	if index < 0 {
+		p.mu.Unlock()
+		return
+	}
+	w := p.windows[index]
+	p.windows = slices.Delete(p.windows, index, index+1)
+	if p.primary == w {
+		p.primary = nil
+		if len(p.windows) > 0 {
+			p.primary = p.windows[0]
+		}
+	}
+	p.mu.Unlock()
+	w.destroy()
+	dw.window = nil
 }
 
-func (w *darwinWindow) pollEvents(app *darwin.Application) Event {
+// destroy turns the window's IME off for good, gives back a cursor the window
+// holds and clears its native handlers, then releases its surface and closes
+// the window. A second destroy does nothing more.
+func (w *darwinWindow) destroy() {
+	w.imeMu.Lock()
+	w.imeDestroyed = true
+	w.ime.setEnabled(false)
+	w.imeMu.Unlock()
+	if w.window == nil {
+		return
+	}
+	w.cursor.setMode(cursorModeNormal)
+	if contentView := w.window.ContentView(); !contentView.IsNil() {
+		darwin.ClearViewTextInputHandler(contentView)
+		darwin.ClearViewDragHandler(contentView)
+		darwin.ClearViewCursor(contentView)
+	}
+	if w.surface != nil {
+		w.surface.Destroy()
+		w.surface = nil
+	}
+	w.window.Destroy()
+	w.window = nil
+}
+
+// keyWindow returns the window with keyboard focus, or the primary window when
+// no other window has it. Called with p.mu held.
+func (p *darwinPlatform) keyWindow() *darwinWindow {
+	for _, w := range p.windows {
+		if w.window != nil && w != p.primary && w.window.IsKeyWindow() {
+			return w
+		}
+	}
+	return p.primary
+}
+
+// updateKeyboardLayout holds layout for KeyLabel, and reports it unless it
+// prints as the one held: an input method selected keeps typing with it.
+func (p *darwinPlatform) updateKeyboardLayout(layout darwin.KeyboardLayout) {
+	if layout.Equal(p.keyboardLayout) {
+		return
+	}
+	p.keyboardLayout = layout
+	p.keyboardLayoutChanged = true
+	darwin.WakeEventLoop()
+}
+
+// makeEventRouter returns an event handler that routes each NSEvent to the
+// darwinWindow that owns it via [NSEvent window]. This ensures pointer
+// coordinates and event WindowIDs are attributed to the correct window even
+// when a non-key window receives input. Events without an associated NSWindow
+// (key events, system events) fall back to keyWin, and with no window to take
+// them they are only dispatched to the application.
+func makeEventRouter(windows []*darwinWindow, keyWin *darwinWindow) darwin.EventHandler {
+	return func(event darwin.ID, eventType darwin.NSEventType) bool {
+		target := keyWin
+		if nsWin := darwin.GetEventWindow(event); !nsWin.IsNil() {
+			for _, w := range windows {
+				if w.window != nil && w.window.NSID() == nsWin {
+					target = w
+					break
+				}
+			}
+		}
+		if target == nil {
+			return true
+		}
+		target.eventMu.Lock()
+		defer target.eventMu.Unlock()
+		return target.handleEvent(event, eventType)
+	}
+}
+
+// pollEvents checks whether the window should close, and its size and focus,
+// queuing what changed, then returns its first queued event. PollEvents has
+// already routed the OS events to it.
+func (w *darwinWindow) pollEvents() Event {
 	w.eventMu.Lock()
 	defer w.eventMu.Unlock()
 	if w.window != nil {
@@ -668,16 +837,6 @@ func (w *darwinWindow) pollEvents(app *darwin.Application) Event {
 		// corresponding native marked range only after returning to AppKit's
 		// main-thread event loop.
 		w.flushNativeIMEReset(w.window.ContentView())
-	}
-
-	// Return queued event first (from previous processing).
-	if e, ok := w.events.Pop(); ok {
-		return e
-	}
-
-	// Process OS events with our handler — queues pointer/key/scroll events.
-	if app != nil {
-		app.PollEventsWithHandler(w.handleEvent)
 	}
 
 	// Check if window should close — queue once, not every call.
@@ -699,6 +858,7 @@ func (w *darwinWindow) pollEvents(app *darwin.Application) Event {
 		// for the next display transition.
 		select {
 		case <-w.window.ScreenChangedCh():
+			w.screenChanged = true
 		default:
 		}
 
@@ -736,6 +896,17 @@ func (w *darwinWindow) pollEvents(app *darwin.Application) Event {
 				PhysicalWidth:  newPhysW,
 				PhysicalHeight: newPhysH,
 			})
+
+			w.cursor.contentChanged()
+		}
+	}
+
+	// Report the screen the window moved to, or a change of its parameters,
+	// once a live resize no longer holds it.
+	if w.screenChanged && w.window != nil && !w.window.InLiveResize() {
+		w.screenChanged = false
+		if w.monitor.record(screenMonitorMetrics(w.window)) {
+			w.events.Push(Event{WindowID: w.id, Type: EventMonitorChanged})
 		}
 	}
 
@@ -743,14 +914,7 @@ func (w *darwinWindow) pollEvents(app *darwin.Application) Event {
 	// NSWindow.isKeyWindow is true when the window has keyboard focus.
 	if w.window != nil {
 		isKey := w.window.IsKeyWindow()
-		if !w.focusInited {
-			w.lastKeyWindow = isKey
-			w.focusInited = true
-			if !isKey {
-				w.CancelIME()
-				w.flushNativeIMEReset(w.window.ContentView())
-			}
-		} else if isKey != w.lastKeyWindow {
+		if isKey != w.lastKeyWindow {
 			w.lastKeyWindow = isKey
 			if !isKey {
 				w.CancelIME()
@@ -758,6 +922,8 @@ func (w *darwinWindow) pollEvents(app *darwin.Application) Event {
 			}
 			w.events.Push(Event{WindowID: w.id, Type: EventFocus, Focused: isKey})
 		}
+		// Release the cursor mode on focus loss, take it again on focus gain.
+		w.cursor.update()
 	}
 
 	// Return first queued event, or EventNone.
@@ -852,6 +1018,13 @@ func (w *darwinWindow) handleEvent(event darwin.ID, eventType darwin.NSEventType
 
 	// Mouse move events
 	case darwin.NSEventTypeMouseMoved:
+		motion, reported := w.cursor.move(info.LocationX, y, info.MotionDeltaX, info.MotionDeltaY)
+		if !reported {
+			break
+		}
+		info.LocationX = motion.X
+		y = motion.Y
+
 		wasInWindow := w.mouseInWindow
 		w.pointerX = info.LocationX
 		w.pointerY = y
@@ -873,15 +1046,26 @@ func (w *darwinWindow) handleEvent(event darwin.ID, eventType darwin.NSEventType
 
 		// Always send move event
 		ev := w.createPointerEvent(gpucontext.PointerMove, gpucontext.ButtonNone, info, y)
+		ev.DeltaX = motion.DeltaX
+		ev.DeltaY = motion.DeltaY
 		w.dispatchPointerEvent(ev)
 
 	// Mouse drag events (move with button pressed)
 	case darwin.NSEventTypeLeftMouseDragged,
 		darwin.NSEventTypeRightMouseDragged,
 		darwin.NSEventTypeOtherMouseDragged:
+		motion, reported := w.cursor.move(info.LocationX, y, info.MotionDeltaX, info.MotionDeltaY)
+		if !reported {
+			break
+		}
+		info.LocationX = motion.X
+		y = motion.Y
+
 		w.pointerX = info.LocationX
 		w.pointerY = y
 		ev := w.createPointerEvent(gpucontext.PointerMove, gpucontext.ButtonNone, info, y)
+		ev.DeltaX = motion.DeltaX
+		ev.DeltaY = motion.DeltaY
 		w.dispatchPointerEvent(ev)
 
 	// Mouse enter/exit events (for tracking areas)
@@ -1064,58 +1248,6 @@ func (w *darwinWindow) dispatchCharFromEvent(event darwin.ID) {
 	}
 }
 
-// setCursorImpl changes the mouse cursor shape using NSCursor.
-// cursorID maps to gpucontext.CursorShape values (0-11).
-func (p *darwinPlatform) setCursorImpl(cursorID int) {
-	cursorClass := darwin.GetClass("NSCursor")
-	if cursorClass == 0 {
-		return
-	}
-
-	var cursor darwin.ID
-	switch cursorID {
-	case 0: // CursorDefault
-		cursor = cursorClass.Send(darwin.RegisterSelector("arrowCursor"))
-	case 1: // CursorPointer
-		cursor = cursorClass.Send(darwin.RegisterSelector("pointingHandCursor"))
-	case 2: // CursorText
-		cursor = cursorClass.Send(darwin.RegisterSelector("IBeamCursor"))
-	case 3: // CursorCrosshair
-		cursor = cursorClass.Send(darwin.RegisterSelector("crosshairCursor"))
-	case 4: // CursorMove
-		cursor = cursorClass.Send(darwin.RegisterSelector("openHandCursor"))
-	case 5: // CursorResizeNS
-		cursor = cursorClass.Send(darwin.RegisterSelector("resizeUpDownCursor"))
-	case 6: // CursorResizeEW
-		cursor = cursorClass.Send(darwin.RegisterSelector("resizeLeftRightCursor"))
-	case 7: // CursorResizeNWSE
-		cursor = cursorClass.Send(darwin.RegisterSelector("arrowCursor"))
-	case 8: // CursorResizeNESW
-		cursor = cursorClass.Send(darwin.RegisterSelector("arrowCursor"))
-	case 9: // CursorNotAllowed
-		cursor = cursorClass.Send(darwin.RegisterSelector("operationNotAllowedCursor"))
-	case 10: // CursorWait
-		cursor = cursorClass.Send(darwin.RegisterSelector("arrowCursor"))
-	case 11: // CursorNone
-		if !p.cursorHidden {
-			p.cursorHidden = true
-			cursorClass.Send(darwin.RegisterSelector("hide"))
-		}
-		return
-	default:
-		cursor = cursorClass.Send(darwin.RegisterSelector("arrowCursor"))
-	}
-
-	if p.cursorHidden {
-		p.cursorHidden = false
-		cursorClass.Send(darwin.RegisterSelector("unhide"))
-	}
-
-	if !cursor.IsNil() {
-		cursor.Send(darwin.RegisterSelector("set"))
-	}
-}
-
 // queueEvent adds an event to the event queue.
 func (w *darwinWindow) queueEvent(event Event) {
 	w.events.Push(event)
@@ -1182,6 +1314,7 @@ func mapNSEventPhase(phase darwin.NSEventPhase) gpucontext.ScrollPhase {
 }
 
 // extractModifiers converts NSEventModifierFlags to gpucontext.Modifiers.
+// macOS has no Num Lock, so ModNumLock is never set.
 func extractModifiers(flags darwin.NSEventModifierFlags) gpucontext.Modifiers {
 	var mods gpucontext.Modifiers
 	if flags&darwin.NSEventModifierFlagShift != 0 {
@@ -1195,6 +1328,9 @@ func extractModifiers(flags darwin.NSEventModifierFlags) gpucontext.Modifiers {
 	}
 	if flags&darwin.NSEventModifierFlagCommand != 0 {
 		mods |= gpucontext.ModSuper
+	}
+	if flags&darwin.NSEventModifierFlagCapsLock != 0 {
+		mods |= gpucontext.ModCapsLock
 	}
 	return mods
 }
@@ -1503,6 +1639,20 @@ func macKeyCodeToKey(keyCode uint16) gpucontext.Key { //nolint:maintidx // key m
 	default:
 		return gpucontext.KeyUnknown
 	}
+}
+
+// macKeyCodeOfKey answers the macOS virtual key code of key, the lowest when
+// several map to it.
+func macKeyCodeOfKey(key gpucontext.Key) (uint16, bool) {
+	if key == gpucontext.KeyUnknown {
+		return 0, false
+	}
+	for keyCode := range uint16(128) {
+		if macKeyCodeToKey(keyCode) == key {
+			return keyCode, true
+		}
+	}
+	return 0, false
 }
 
 // ClipboardRead reads text from the system clipboard using NSPasteboard.
@@ -2082,4 +2232,17 @@ func (p *darwinPlatform) ShowOpenFileDialog(opts FileDialogOptions) ([]string, e
 
 func (p *darwinPlatform) ShowSaveFileDialog(opts FileDialogOptions) (string, error) {
 	return showSaveFileDialog(opts)
+}
+
+// screenMonitorMetrics answers what the screen most of window is on measures,
+// and false for a window on no screen or none at all.
+func screenMonitorMetrics(window *darwin.Window) (MonitorMetrics, bool) {
+	if window == nil {
+		return MonitorMetrics{}, false
+	}
+	width, height, scale, ok := window.ScreenMetrics()
+	if !ok {
+		return MonitorMetrics{}, false
+	}
+	return MonitorMetrics{Width: width, Height: height, Scale: scale}, true
 }

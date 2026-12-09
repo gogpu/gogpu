@@ -24,6 +24,38 @@ import (
 // callers hold a locked thread, the unfaithful test mock did not, and the
 // drain received a message on a thread that did not own the pool.
 func TestRunInFramePool_HoldsThreadForPoolLifetime(t *testing.T) {
+	defer keepOtherProcessorsBusy()()
+
+	const iterations = 1000
+	for i := 0; i < iterations; i++ {
+		RunInFramePool(func() {
+			// Releasing the M here is the point: the goroutine may resume on
+			// another OS thread, and the drain must still run on the thread
+			// that owns the pool.
+			time.Sleep(time.Millisecond)
+		})
+	}
+}
+
+// TestPushFramePool_HoldsThreadUntilPop is the guard above for the pool a
+// frame split across two calls opens with PushFramePool and drains with
+// PopFramePool: the goroutine sleeps between the two, and the drain must
+// still run on the thread that created the pool.
+func TestPushFramePool_HoldsThreadUntilPop(t *testing.T) {
+	defer keepOtherProcessorsBusy()()
+
+	const iterations = 1000
+	for i := 0; i < iterations; i++ {
+		pool := PushFramePool()
+		time.Sleep(time.Millisecond)
+		PopFramePool(pool)
+	}
+}
+
+// keepOtherProcessorsBusy runs a spinning goroutine on every P, at least two,
+// so a sleeping goroutine may resume on another OS thread, and returns the
+// function that stops them.
+func keepOtherProcessorsBusy() func() {
 	if runtime.GOMAXPROCS(0) < 2 {
 		runtime.GOMAXPROCS(2)
 	}
@@ -44,18 +76,8 @@ func TestRunInFramePool_HoldsThreadForPoolLifetime(t *testing.T) {
 			}
 		}()
 	}
-	defer func() {
+	return func() {
 		close(stop)
 		spin.Wait()
-	}()
-
-	const iterations = 1000
-	for i := 0; i < iterations; i++ {
-		RunInFramePool(func() {
-			// Releasing the M here is the point: the goroutine may resume on
-			// another OS thread, and the drain must still run on the thread
-			// that owns the pool.
-			time.Sleep(time.Millisecond)
-		})
 	}
 }

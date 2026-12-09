@@ -1,6 +1,10 @@
 package gogpu
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/gogpu/gogpu/internal/platform"
+)
 
 // Sentinel errors of the root package. Error identity is part of the frozen
 // v1.0 shape: consumers match these with errors.Is, and every one of them is
@@ -26,8 +30,18 @@ var (
 	// ErrDeviceLost is returned, or delivered to OnDeviceLost, when the GPU
 	// device is lost and cannot recover. Unlike ErrSurfaceLost (transient,
 	// surface-level), device loss requires a restart: Run returns this error
-	// after the callback.
+	// after the callback. A HostLoop's BeginFrame and EndFrame answer it
+	// until HostLoop.ReplaceDevice.
 	ErrDeviceLost = errors.New("gogpu: GPU device lost")
+
+	// ErrHostLoopStarted is returned by Run while a HostLoop owns the loop,
+	// and by HostLoop.Start when it already does.
+	ErrHostLoopStarted = errors.New("gogpu: a HostLoop has started")
+
+	// ErrCursorPositionUnsupported is returned by SetCursorPosition where the
+	// platform cannot move the cursor: on Wayland while the cursor is not
+	// locked, and in the browser.
+	ErrCursorPositionUnsupported = platform.ErrCursorPositionUnsupported
 
 	// ErrTextureNil is returned when attempting to draw a nil texture.
 	ErrTextureNil = errors.New("gogpu: texture is nil")

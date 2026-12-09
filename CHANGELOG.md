@@ -112,12 +112,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SetIMECursorArea`. Password, hidden, and sensitive content disables IME. Surrounding-text and delete-surrounding
   capabilities are not advertised. Calls from workers update Go state and wake
   the main-thread event loop for native state changes.
+- **`HostLoop`: a loop the caller owns** (#517, @dvoyni). A host that owns its main loop, such as a game engine or an
+  editor, drives an `App` one step at a time through `NewHostLoop(app)`: `Start`, `PumpEvents`, `Running`,
+  `ConsumeRedrawRequest`, `BeginFrame`, `EndFrame` and `Stop`, every call on the OS main thread, with no render thread.
+  `PumpEvents` never draws, waits only while the user drags a move or resize, and allocates nothing when no event is
+  pending. `BeginFrame` skips a hidden, zero-size or frame-gated window without acquiring. `ConsumeRedrawRequest`
+  reports whether a redraw was requested since its last call, so a host can draw on demand as `Run` does. `Stop` does
+  nothing unless `Start` succeeded. `Run` is rebuilt on the same steps, and it returns `ErrHostLoopStarted` while a
+  `HostLoop` is started, as does a second `Start`. This is the caller-owned loop of ADR-070 (discussion #468).
+- **`HostLoop.RequestDevice`** (@dvoyni). Requests the device after `Start`, with the required features and limits the
+  host chose once it read the adapter through `GPUContextProvider`. Nil limits are the adapter's own; a feature or limit
+  the adapter lacks fails the request by name, and no device is created.
+- **`Window.Destroy`** (@dvoyni). Closes any window at once, the first included, on macOS, Windows, X11 and Wayland,
+  without asking its close callback. macOS's platform window now destroys itself, and its pump drains AppKit's events
+  with no window open; X11's first window keeps its connection, and the clipboard moves to a window still open;
+  Wayland's first window closes its connection, and the next window opens a new one.
+- **`HostLoop.ReplaceDevice`** (@dvoyni). Replaces the device after a `wgpu.ErrDeviceLost`, keeping every window and
+  its surface. The new device has `RequestDevice`'s features and limits, from the same adapter or a fresh one; the host
+  creates its own objects again on it.
+- **Per-window fullscreen, cursor, scale and monitor size** (@dvoyni). `Window` gains `SetFullscreen`, `SetCursor`,
+  `SetCursorMode`, `CursorMode`, `SetCursorPosition`, `ScaleFactor` and `MonitorSize`, beside its `SetTitle`, each acting
+  on the window it is called on, as the `App` versions act on the primary window. On Windows and macOS the cursor shape was process-wide: each window
+  now keeps its own, shown while the pointer is over its content area, on macOS while the window is key, and
+  `CursorNone` hides the cursor over that window alone.
+- **Monitor metrics and their changes** (@dvoyni). `Window.MonitorMetrics` answers the size in device pixels and the
+  own scale of the monitor a window is on: the one holding most of it on Windows, macOS and X11 with RandR 1.5, without
+  which X11 answers the default screen, and the output it entered last on Wayland, unknown until the compositor tells.
+  `Window.SetOnMonitorChange` reports a move to another monitor and a change of the monitor's mode or scale. macOS now
+  answers the window's own screen, not the main screen, and Windows reports a move between two monitors of the same DPI.
+- **Per-window focus** (@dvoyni). `Window.SetOnFocus` reports to each window its own gain and loss of keyboard focus,
+  beside `App.OnFocus`, which reports every window's.
+- **Key labels and layout changes** (@dvoyni). `App.KeyLabel` answers the character the current keyboard layout
+  prints on a physical key, unshifted: 'a' for `KeyQ` on a French layout. `App.OnKeyboardLayoutChanged` reports
+  each layout change, and the layout becoming known. On Windows, macOS, X11 and Wayland; the browser answers 0.
 
 ### Performance
 
 - **Textured quads share the frame encoder** (#461, @besmpl). `DrawTexture*` records into the frame's single command
   encoder and batches consecutive quads in one render pass, with per-frame uniform chunks addressed by dynamic offsets.
   One encoder and one submit per frame instead of one per quad. Clear and external passes keep their order.
+- **Event pumping allocates less** (#517, @dvoyni). On Windows, the `PeekMessage` pump and the window procedure's key,
+  mouse and size paths call Win32 through `syscall.SyscallN` instead of `LazyProc.Call`, which heap-allocated its
+  arguments on every call. A typed ASCII character reaches the text-input callbacks without allocating its string.
 
 ### Changed
 
@@ -146,6 +182,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   slices, so a platform dialog cannot mutate them. Dead event-source dispatch helpers are gone,
   `mapTextureFormat` becomes `allowedSurfaceFormat`, and `doc.go`, the README and ARCHITECTURE.md now describe the
   current platform support and DIP dimensions.
+- **Input edges are cleared at the start of each event pump** (#517, @dvoyni), not after `onUpdate`. `JustPressed`,
+  `JustReleased` and `Mouse.Delta` now hold until the next pump, so `OnDraw` sees the same edges `onUpdate` saw.
+  `onUpdate` is unchanged.
+- **`HostLoop.Start` brings up the adapter with no device** (@dvoyni). It brings up the platform, the instance and the
+  adapter; the device comes from `HostLoop.RequestDevice`, and `HostLoop.NewWindow` fails before it.
+  `Config.RequiredFeatures` and `Config.RequiredLimits` no longer apply to a `HostLoop`.
 - **Dependencies:** wgpu v0.34.9 → v0.34.14, naga v0.21.4 → v0.21.10. wgpu now accepts command buffers whose
   resources were released after recording, the same way Rust wgpu handles a dropped handle; Vulkan descriptor pools
   always include the dynamic buffer types; and with demote-to-helper support, a discard demotes the invocation
@@ -183,6 +225,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`EventSource.OnResize` never fired** (found in the #458 review). The callback was stored and nothing dispatched a
   window resize to the event source, so `EventSource` subscribers never heard about one; a resize now reaches them
   with the logical size, the same values `App.OnResize` receives.
+- **Vulkan: minimizing a window marked its surface lost** (#517, @dvoyni). The surface could see the zero extent
+  before the pump read the minimize, and the failed reconfigure logged `reconfigure after outdated failed` and lost
+  the surface. It now waits unconfigured, and is configured again on the first frame after the restore.
+- **A window that fails to open no longer leaks the platform** (#517, @dvoyni). When the platform started and its
+  first window could not be created, `Run` returned the error without destroying the platform manager.
 
 ## [0.54.1] - 2026-11-08
 

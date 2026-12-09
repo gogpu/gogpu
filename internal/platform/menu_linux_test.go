@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux && !android
 
 package platform
 
@@ -576,6 +576,7 @@ func (s *stubWindow) SetFrameless(_ bool)                                       
 func (s *stubWindow) IsFrameless() bool                                                    { return false }
 func (s *stubWindow) SetFullscreen(fs bool)                                                { s.fullscreen = fs }
 func (s *stubWindow) IsFullscreen() bool                                                   { return s.fullscreen }
+func (s *stubWindow) MonitorMetrics() (MonitorMetrics, bool)                               { return MonitorMetrics{}, false }
 func (s *stubWindow) SetHitTestCallback(_ func(float64, float64) gpucontext.HitTestResult) {}
 func (s *stubWindow) Minimize()                                                            { s.minimized = true }
 func (s *stubWindow) Maximize()                                                            { s.maximized = true }
@@ -586,6 +587,7 @@ func (s *stubWindow) Hide()                                                     
 func (s *stubWindow) SetPosition(_, _ int)                                                 {}
 func (s *stubWindow) SyncFrame()                                                           {}
 func (s *stubWindow) SetCursorMode(_ int)                                                  {}
+func (s *stubWindow) SetCursorPosition(_, _ float64) error                                 { return nil }
 func (s *stubWindow) CursorMode() int                                                      { return 0 }
 func (s *stubWindow) SetModalFrameCallback(_ func())                                       {}
 func (s *stubWindow) Destroy()                                                             {}

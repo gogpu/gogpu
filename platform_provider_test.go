@@ -16,6 +16,7 @@ type mockWindow struct {
 	height      int
 	scaleFactor float64
 	cursorID    int
+	cursorMode  int
 
 	// Frameless window state
 	frameless       bool
@@ -23,10 +24,17 @@ type mockWindow struct {
 	maximized       bool
 	minimized       bool
 	closed          bool
+	destroyed       bool
 	visible         bool
 	posX, posY      int
+	monitor         platform.MonitorMetrics
 	hitTestCallback func(float64, float64) gpucontext.HitTestResult
 	closeFn         func() bool
+
+	// Last cursor position set, and the error SetCursorPosition returns.
+	positionX   float64
+	positionY   float64
+	positionErr error
 
 	// Size constraints
 	minWidth  int
@@ -52,7 +60,7 @@ func (m *mockWindow) SetMinSize(w, h int)           { m.minWidth = w; m.minHeigh
 func (m *mockWindow) SetMaxSize(w, h int)           { m.maxWidth = w; m.maxHeight = h }
 func (m *mockWindow) RequestSize(w, h int)          { m.width = w; m.height = h }
 func (m *mockWindow) SetModalFrameCallback(func())  {}
-func (m *mockWindow) Destroy()                      {}
+func (m *mockWindow) Destroy()                      { m.destroyed = true }
 func (m *mockWindow) StartDrag(_ []string, done func(platform.DragResult)) {
 	if done != nil {
 		done(platform.DragCancelled)
@@ -68,11 +76,16 @@ func (m *mockWindow) PrepareFrame() platform.PrepareFrameResult {
 	}
 }
 func (m *mockWindow) SetCursor(cursorID int) { m.cursorID = cursorID }
-func (m *mockWindow) SetCursorMode(int)      {}
-func (m *mockWindow) CursorMode() int        { return 0 }
-func (m *mockWindow) SyncFrame()             {}
-func (m *mockWindow) SetFrameless(v bool)    { m.frameless = v }
-func (m *mockWindow) IsFrameless() bool      { return m.frameless }
+func (m *mockWindow) SetCursorMode(mode int) { m.cursorMode = mode }
+func (m *mockWindow) SetCursorPosition(x, y float64) error {
+	m.positionX = x
+	m.positionY = y
+	return m.positionErr
+}
+func (m *mockWindow) CursorMode() int     { return m.cursorMode }
+func (m *mockWindow) SyncFrame()          {}
+func (m *mockWindow) SetFrameless(v bool) { m.frameless = v }
+func (m *mockWindow) IsFrameless() bool   { return m.frameless }
 func (m *mockWindow) SetHitTestCallback(fn func(float64, float64) gpucontext.HitTestResult) {
 	m.hitTestCallback = fn
 }
@@ -81,6 +94,9 @@ func (m *mockWindow) Maximize()            { m.maximized = !m.maximized }
 func (m *mockWindow) IsMaximized() bool    { return m.maximized }
 func (m *mockWindow) SetFullscreen(v bool) { m.fullscreen = v }
 func (m *mockWindow) IsFullscreen() bool   { return m.fullscreen }
+func (m *mockWindow) MonitorMetrics() (platform.MonitorMetrics, bool) {
+	return m.monitor, m.monitor.Width > 0 && m.monitor.Height > 0
+}
 func (m *mockWindow) Close()               { m.closed = true }
 func (m *mockWindow) Show()                { m.visible = true }
 func (m *mockWindow) Hide()                { m.visible = false }

@@ -20,20 +20,29 @@ import "runtime"
 // main-thread requirement is separate and unchanged: this wraps the caller's
 // work on the caller's thread; it never moves work between threads.
 func RunInFramePool(fn func()) {
+	defer PopFramePool(PushFramePool())
+	fn()
+}
+
+// PushFramePool opens a fresh NSAutoreleasePool for a frame split across two
+// calls, HostLoop's BeginFrame and EndFrame; PopFramePool drains it. The pair
+// owns the OS thread for the pool's lifetime, as RunInFramePool does: Push
+// locks it before the pool exists, and Pop unlocks it after the drain, so the
+// goroutine cannot migrate between the two. Each Push is matched by one Pop,
+// on the same goroutine.
+func PushFramePool() uintptr {
 	initSelectors()
 	initClasses()
 
 	runtime.LockOSThread()
-	pool := classes.NSAutoreleasePool.Send(selectors.new)
-	if pool.IsNil() {
-		// No pool to drain; the thread still must be released.
-		defer runtime.UnlockOSThread()
-		fn()
-		return
-	}
-	// Defers run LIFO: the drain happens first, still on the locked thread,
-	// and the unlock follows it.
+	return uintptr(classes.NSAutoreleasePool.Send(selectors.new))
+}
+
+// PopFramePool drains the pool PushFramePool returned, when it opened one, and
+// releases the thread Push locked.
+func PopFramePool(pool uintptr) {
 	defer runtime.UnlockOSThread()
-	defer pool.Send(selectors.drain)
-	fn()
+	if pool != 0 {
+		ID(pool).Send(selectors.drain)
+	}
 }

@@ -203,6 +203,8 @@ type browserWindow struct {
 	platform    *browserPlatform
 	shouldClose bool
 	lastScale   float64 // DPI scale change detection (ADR-059)
+	// monitor is what the window last reported with EventMonitorChanged.
+	monitor monitorReport
 
 	// JS event listeners stored for removal and callback release during cleanup.
 	jsListeners []browserEventListener
@@ -336,8 +338,14 @@ func (w *browserWindow) registerEventListeners(p *browserPlatform) {
 			PhysicalWidth:  physW,
 			PhysicalHeight: physH,
 		})
+		// A move to another screen, or a change of devicePixelRatio, resizes
+		// the window in the browsers that report either.
+		if w.monitor.record(w.MonitorMetrics()) {
+			p.enqueueEvent(Event{WindowID: w.id, Type: EventMonitorChanged})
+		}
 		return nil
 	})
+	w.monitor.record(w.MonitorMetrics())
 
 	// Context menu suppression (right-click).
 	w.addEventListener(w.canvas, "contextmenu", func(_ js.Value, args []js.Value) any {
@@ -468,6 +476,21 @@ func (w *browserWindow) IsFullscreen() bool {
 	return !fse.IsNull() && !fse.IsUndefined()
 }
 
+// MonitorMetrics returns screen.width/height times devicePixelRatio, and
+// devicePixelRatio as the scale.
+func (w *browserWindow) MonitorMetrics() (MonitorMetrics, bool) {
+	screen := js.Global().Get("screen")
+	if screen.IsUndefined() || screen.IsNull() {
+		return MonitorMetrics{}, false
+	}
+	cssW, cssH := screen.Get("width").Int(), screen.Get("height").Int()
+	if cssW <= 0 || cssH <= 0 {
+		return MonitorMetrics{}, false
+	}
+	dpr := w.ScaleFactor()
+	return MonitorMetrics{Width: int(float64(cssW)*dpr + 0.5), Height: int(float64(cssH)*dpr + 0.5), Scale: dpr}, true
+}
+
 // SetHitTestCallback is a no-op on browser — hit testing is not applicable.
 func (w *browserWindow) SetHitTestCallback(_ func(x, y float64) gpucontext.HitTestResult) {}
 
@@ -504,6 +527,9 @@ func (w *browserWindow) SetCursorMode(_ int) {}
 
 // CursorMode returns 0 (normal mode).
 func (w *browserWindow) CursorMode() int { return 0 }
+
+// SetCursorPosition is unsupported: a page cannot move the cursor.
+func (w *browserWindow) SetCursorPosition(_, _ float64) error { return ErrCursorPositionUnsupported }
 
 // SetModalFrameCallback is a no-op — browser has no modal resize loops.
 func (w *browserWindow) SetModalFrameCallback(_ func()) {}

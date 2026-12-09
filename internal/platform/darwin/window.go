@@ -461,6 +461,29 @@ func (w *Window) BackingScaleFactor() float64 {
 	return scale
 }
 
+// ScreenMetrics returns what the screen most of the window is on measures:
+// its frame, in points, times its backing scale factor, which is the size in
+// device pixels, and that scale factor. ok is false when the window is on no
+// screen.
+func (w *Window) ScreenMetrics() (width, height int, scale float64, ok bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.nsWindow.IsNil() {
+		return 0, 0, 0, false
+	}
+	screen := w.nsWindow.Send(selectors.screen)
+	if screen.IsNil() {
+		return 0, 0, 0, false
+	}
+	frame := screen.GetRect(selectors.frame)
+	scale = screen.GetDouble(selectors.backingScaleFactor)
+	if frame.Size.Width <= 0 || frame.Size.Height <= 0 || scale <= 0 {
+		return 0, 0, 0, false
+	}
+	return int(float64(frame.Size.Width)*scale + 0.5), int(float64(frame.Size.Height)*scale + 0.5), scale, true
+}
+
 // UpdateSize updates the cached size from the actual window size.
 // Stores LOGICAL size in platform points (not physical pixels).
 // Use FramebufferSize() for physical pixel dimensions.
@@ -523,6 +546,25 @@ func (w *Window) ContentRect() NSRect {
 	}
 
 	return w.contentView.GetRect(selectors.bounds)
+}
+
+// ContentScreenRect returns the content area in Cocoa screen coordinates:
+// origin at the bottom-left of the primary display, y up.
+func (w *Window) ContentScreenRect() NSRect {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.nsWindow.IsNil() || w.contentView.IsNil() {
+		return NSRect{}
+	}
+
+	// The content view's frame is in window coordinates, whose origin is the
+	// window frame's bottom-left corner on screen.
+	frame := w.nsWindow.GetRect(selectors.frame)
+	content := w.contentView.GetRect(selectors.frame)
+	content.Origin.X += frame.Origin.X
+	content.Origin.Y += frame.Origin.Y
+	return content
 }
 
 // Center centers the window on the screen.
@@ -887,6 +929,28 @@ func (w *Window) IsKeyWindow() bool {
 	return result != 0
 }
 
+// SetContentCursor sets the cursor shown while the mouse is over the content
+// view and the window is key: at once when that holds, and each time the
+// mouse enters the view after. Each window keeps its own cursor. Call it on
+// the main thread.
+func (w *Window) SetContentCursor(cursor ID) {
+	view := w.ContentView()
+	if view.IsNil() {
+		return
+	}
+	setViewCursor(view, cursor)
+
+	if !w.IsKeyWindow() {
+		return
+	}
+	content := w.ContentScreenRect()
+	mouse := CursorLocation()
+	if mouse.X >= content.Origin.X && mouse.X < content.Origin.X+content.Size.Width &&
+		mouse.Y >= content.Origin.Y && mouse.Y < content.Origin.Y+content.Size.Height {
+		cursor.Send(selectors.setCursor)
+	}
+}
+
 // SetCollectionBehavior sets the window's collection behavior flags.
 // Used to enable fullscreen support via NSWindowCollectionBehaviorFullScreenPrimary.
 func (w *Window) SetCollectionBehavior(behavior NSWindowCollectionBehavior) {
@@ -1007,7 +1071,7 @@ func (w *Window) RequestSize(width, height int) {
 }
 
 // ScreenChangedCh returns a receive-only channel that is signaled when the
-// window moves to a display with a different backing scale factor.
+// window moves to another screen, windowDidChangeScreen:.
 // The channel has capacity 1; multiple rapid transitions are coalesced.
 func (w *Window) ScreenChangedCh() <-chan struct{} {
 	return w.screenChangedCh

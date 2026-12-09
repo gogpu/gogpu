@@ -3,6 +3,7 @@
 package x11
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	"math"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/go-webgpu/goffi/ffi"
 	"github.com/go-webgpu/goffi/types"
+	"github.com/gogpu/gogpu/internal/platform/cursorposition"
 	"github.com/gogpu/gogpu/internal/platform/eventqueue"
 	xkbcommon "github.com/gogpu/gogpu/internal/platform/xkb"
 	"github.com/gogpu/gpucontext"
@@ -55,10 +57,12 @@ const (
 	EventTypePointerLeave
 	EventTypeScroll
 	EventTypeExpose
-	EventTypeDragEnter // Files entered window area (XDND)
-	EventTypeDragMove  // Files moving over window
-	EventTypeDragDrop  // Files dropped on window
-	EventTypeDragLeave // Files left window area
+	EventTypeDragEnter             // Files entered window area (XDND)
+	EventTypeDragMove              // Files moving over window
+	EventTypeDragDrop              // Files dropped on window
+	EventTypeDragLeave             // Files left window area
+	EventTypeKeyboardLayoutChanged // Keyboard layout changed or became known: KeyLabel may answer differently
+	EventTypeMonitorChanged        // What MonitorSize answers changed
 )
 
 // PlatformEvent represents a platform event.
@@ -149,12 +153,25 @@ type x11Window struct {
 	startTime time.Time
 
 	// Cursor mode state (0=normal, 1=locked, 2=confined)
-	cursorMode    int
-	savedMouseX   float64 // saved position before locking
+	cursorMode    int     // the mode requested
+	savedMouseX   float64 // saved position before locking, in physical pixels
 	savedMouseY   float64
 	cursorCenterX int16 // window center for warp-back in locked mode
 	cursorCenterY int16
-	cursorGrabbed bool // whether XGrabPointer is active
+	// savedMouseWindow is the window savedMouseX and savedMouseY are relative
+	// to: the root, or this window once SetCursorPosition set them.
+	savedMouseWindow ResourceID
+	// cursorModeInForce is the mode the pointer grab puts in force: the
+	// requested one while the window has the focus and the server granted
+	// the grab, Normal otherwise. Guarded by eventMu.
+	cursorModeInForce int
+	// focused is whether the window has the input focus, as the last
+	// FocusIn or FocusOut said. Guarded by eventMu.
+	focused bool
+
+	// pendingPositions are the SetCursorPosition moves, in physical pixels,
+	// whose MotionNotify has not arrived yet. Guarded by eventMu.
+	pendingPositions cursorposition.Pending
 
 	// XDND drag-and-drop state for this window.
 	xdndState xdndState
@@ -180,6 +197,9 @@ type Platform struct {
 
 	// XKB extension (nil if unavailable) — process-level
 	xkb *XkbExtension
+
+	// monitor tracks the monitor the window is on, for MonitorSize.
+	monitor monitorTracker
 
 	// Current keyboard group from XKB (0-3), 0 = first layout
 	xkbGroup int
@@ -444,6 +464,12 @@ func (p *Platform) Init(config Config) error {
 	p.windowMu.Unlock()
 	p.primary = w
 
+	// The monitor the window opens on is known without an event.
+	p.initMonitors(window)
+
+	// The keyboard mapping is known from here on.
+	w.queueEvent(PlatformEvent{Type: EventTypeKeyboardLayoutChanged})
+
 	// Flush to ensure all requests are sent
 	_ = conn.Flush()
 
@@ -546,6 +572,15 @@ func (p *Platform) ScaleFactor() float64 {
 func (p *Platform) physicalToLogical(x, y float64) (float64, float64) {
 	if scale := p.ScaleFactor(); scale > 1.0 {
 		return x / scale, y / scale
+	}
+	return x, y
+}
+
+// logicalToPhysical converts logical DIP coordinates to X11 physical pixels,
+// undoing physicalToLogical.
+func (p *Platform) logicalToPhysical(x, y float64) (float64, float64) {
+	if scale := p.ScaleFactor(); scale > 1.0 {
+		return x * scale, y * scale
 	}
 	return x, y
 }
@@ -940,6 +975,8 @@ func (p *Platform) PollEvents() PlatformEvent {
 			w.queueEvent(platformEvent)
 		}
 	}
+	// Every event read, the monitor is read again once for all of them.
+	p.settleMonitor(w)
 
 	// Return first queued event, or EventNone if empty.
 	if event, ok := w.dequeueEvent(); ok {
@@ -990,6 +1027,8 @@ func (p *Platform) handleEvent(event Event) PlatformEvent {
 				w.height = newHeight
 			}
 			w.eventMu.Unlock()
+			// A move or resize may put most of the window on another monitor.
+			p.markWindowMoved()
 			if changed {
 				return PlatformEvent{
 					Type:   EventTypeResize,
@@ -1055,7 +1094,7 @@ func (p *Platform) handleEvent(event Event) PlatformEvent {
 
 	case *FocusInEvent:
 		// Re-grab pointer if cursor mode requires it
-		p.handleFocusIn(w)
+		p.handleFocus(w, true)
 
 		// Emit focus event only for meaningful focus changes.
 		// Filter out NotifyPointer (5) and NotifyPointerRoot (6) which are noise,
@@ -1066,7 +1105,7 @@ func (p *Platform) handleEvent(event Event) PlatformEvent {
 
 	case *FocusOutEvent:
 		// Release pointer grab on focus loss
-		p.handleFocusOut(w)
+		p.handleFocus(w, false)
 
 		// Emit focus event with same filtering as FocusIn.
 		if e.Detail != 5 && e.Detail != 6 && e.Mode == 0 {
@@ -1083,10 +1122,17 @@ func (p *Platform) handleEvent(event Event) PlatformEvent {
 		p.handleGenericEvent(w, e)
 
 	case *UnknownEvent:
-		p.handleUnknownEvent(e)
+		if p.handleRandREvent(e) {
+			break
+		}
+		if p.handleUnknownEvent(e) == xkbcommon.LayoutChanged {
+			return PlatformEvent{Type: EventTypeKeyboardLayoutChanged}
+		}
 
 	case *MappingNotifyEvent:
-		p.handleMappingNotify()
+		if p.handleMappingNotify(e) == xkbcommon.LayoutChanged {
+			return PlatformEvent{Type: EventTypeKeyboardLayoutChanged}
+		}
 	}
 
 	return PlatformEvent{Type: EventTypeNone}
@@ -1099,22 +1145,30 @@ func (p *Platform) handleMotionNotify(w *x11Window, e *MotionNotifyEvent) {
 	x, y := p.physicalToLogical(float64(e.EventX), float64(e.EventY))
 
 	w.eventMu.Lock()
-	cursorMode := w.cursorMode
+	cursorMode := w.cursorModeInForce
 	centerX := float64(w.cursorCenterX)
 	centerY := float64(w.cursorCenterY)
 	w.mouseX = x
 	w.mouseY = y
 	w.buttons = extractButtons(e.State)
 	w.modifiers = extractModifiers(e.State)
+	// A SetCursorPosition move is not the user's: its position is taken
+	// above, nothing is reported.
+	positionSet := w.pendingPositions.Arrived(int32(e.EventX), int32(e.EventY))
 	w.eventMu.Unlock()
+	if positionSet {
+		return
+	}
 
-	// In locked mode, compute delta from center and warp back
+	// In locked mode, compute delta from center and warp back. The center
+	// and the event are in physical pixels; the delta and the frozen
+	// position are reported in logical units, as X and Y are.
 	if cursorMode == 1 {
-		deltaX := x - centerX
-		deltaY := y - centerY
+		physicalDeltaX := float64(e.EventX) - centerX
+		physicalDeltaY := float64(e.EventY) - centerY
 
 		// Skip the warp-back event (delta=0)
-		if deltaX == 0 && deltaY == 0 {
+		if physicalDeltaX == 0 && physicalDeltaY == 0 {
 			return
 		}
 
@@ -1123,7 +1177,9 @@ func (p *Platform) handleMotionNotify(w *x11Window, e *MotionNotifyEvent) {
 			int16(centerX), int16(centerY))
 
 		// Emit event with relative deltas
-		ev := w.createPointerEvent(gpucontext.PointerMove, gpucontext.ButtonNone, x, y, e.State)
+		frozenX, frozenY := p.physicalToLogical(centerX, centerY)
+		deltaX, deltaY := p.physicalToLogical(physicalDeltaX, physicalDeltaY)
+		ev := w.createPointerEvent(gpucontext.PointerMove, gpucontext.ButtonNone, frozenX, frozenY, e.State)
 		ev.DeltaX = deltaX
 		ev.DeltaY = deltaY
 		w.dispatchPointerEvent(ev)
@@ -1339,9 +1395,10 @@ func (p *Platform) handleGenericEvent(w *x11Window, ge *GenericEvent) {
 // handleUnknownEvent checks if an unrecognized X11 event is an XKB extension event.
 // XKB events arrive with a dynamic event type code (EventBase assigned by the server),
 // which parseEvent cannot recognize statically — they land in UnknownEvent.
-func (p *Platform) handleUnknownEvent(e *UnknownEvent) {
+// It answers whether the layout changed: the keymap or the group.
+func (p *Platform) handleUnknownEvent(e *UnknownEvent) xkbcommon.LayoutChange {
 	if p.xkb == nil || e.Type != p.xkb.EventBase {
-		return
+		return xkbcommon.LayoutUnchanged
 	}
 
 	// XKB events share a single event type code (EventBase).
@@ -1354,13 +1411,13 @@ func (p *Platform) handleUnknownEvent(e *UnknownEvent) {
 		// Reload the keymap and re-sync state.
 		logger().Debug("XKB keymap changed, reloading", "type", xkbType)
 		p.reloadXkbKeymap()
-		return
+		return xkbcommon.LayoutChanged
 
 	case XkbStateNotify: // = 2
 		// Fall through to state handling below.
 
 	default:
-		return
+		return xkbcommon.LayoutUnchanged
 	}
 
 	// XCB wire format for xcb_xkb_state_notify_event_t (32 bytes):
@@ -1388,6 +1445,7 @@ func (p *Platform) handleUnknownEvent(e *UnknownEvent) {
 		lockedMods := uint32(e.Data[11])
 
 		p.mu.Lock()
+		layoutChange := xkbcommon.LayoutChange(p.xkbGroup != newGroup)
 		p.xkbGroup = newGroup
 		xkbState := p.xkbState
 		p.mu.Unlock()
@@ -1405,21 +1463,25 @@ func (p *Platform) handleUnknownEvent(e *UnknownEvent) {
 		}
 
 		logger().Debug("XKB state changed", "group", newGroup)
+		return layoutChange
 	}
+	return xkbcommon.LayoutUnchanged
 }
 
 // handleMappingNotify re-reads XKB full state when keyboard mapping changes.
 // Some X servers send MappingNotify instead of XkbStateNotify on layout switch.
 // SDL3 uses the same fallback pattern.
 // BUG-INPUT-005: Now uses full state sync (modifiers + group) instead of group-only.
-func (p *Platform) handleMappingNotify() {
+// It answers whether the layout changed: the keyboard mapping or the group.
+func (p *Platform) handleMappingNotify(e *MappingNotifyEvent) xkbcommon.LayoutChange {
+	mappingChange := xkbcommon.LayoutChange(e.Request == MappingKeyboard)
 	p.reloadServerKeymap()
 	if p.xkb == nil {
-		return
+		return mappingChange
 	}
 	fullState, err := p.conn.xkbGetFullState(p.xkb.MajorOpcode)
 	if err != nil {
-		return
+		return mappingChange
 	}
 
 	p.mu.Lock()
@@ -1439,6 +1501,7 @@ func (p *Platform) handleMappingNotify() {
 	if changed {
 		logger().Debug("XKB group changed via MappingNotify", "group", fullState.Group)
 	}
+	return mappingChange || xkbcommon.LayoutChange(changed)
 }
 
 // reloadXkbKeymap re-reads the keymap and re-syncs xkbcommon state.
@@ -1499,6 +1562,48 @@ func (p *Platform) reloadServerKeymap() {
 	p.mu.Lock()
 	p.keymap = keymap
 	p.mu.Unlock()
+}
+
+// KeyLabel answers the character the active layout prints on key, unshifted,
+// read as typed text is: from xkbcommon's state, or from the server's
+// mapping at the XKB group when xkbcommon is not used. It answers 0 for a
+// key that prints none, and before Init.
+func (p *Platform) KeyLabel(key gpucontext.Key) rune {
+	keycode, ok := keycodeOfKey(key)
+	if !ok {
+		return 0
+	}
+
+	p.mu.Lock()
+	xkbState := p.xkbState
+	keymap := p.keymap
+	group := p.xkbGroup
+	p.mu.Unlock()
+
+	var keysym Keysym
+	switch {
+	case xkbState.Ready():
+		// Evdev keycode for xkbcommon: X11 keycode - 8
+		keysym = Keysym(xkbState.KeyWithoutModifiers(uint32(keycode) - 8))
+	case keymap != nil:
+		keysym = keymap.KeycodeToKeysymGroup(keycode, false, false, group)
+	}
+	label, _ := KeysymToRune(keysym)
+	return label
+}
+
+// keycodeOfKey answers the X11 keycode x11KeycodeToKey names key, and false
+// when none does.
+func keycodeOfKey(key gpucontext.Key) (uint8, bool) {
+	if key == gpucontext.KeyUnknown {
+		return 0, false
+	}
+	for keycode := 8; keycode <= 255; keycode++ {
+		if x11KeycodeToKey(uint8(keycode)) == key {
+			return uint8(keycode), true
+		}
+	}
+	return 0, false
 }
 
 // handleXITouchEvent processes an XI2 touch event and dispatches it as a PointerEvent.
@@ -1705,12 +1810,24 @@ func (p *Platform) SetPosition(x, y int) {
 	_ = p.conn.Flush()
 }
 
+// DestroyWindow destroys the window and frees its resources, keeping the
+// connection open: the clipboard and event reads stay on it. A second call
+// does nothing.
+func (p *Platform) DestroyWindow() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.conn == nil {
+		return
+	}
+	p.destroyWindow()
+	_ = p.conn.Flush()
+}
+
 // Destroy closes the window and releases resources.
 func (p *Platform) Destroy() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-
-	w := p.primary
 
 	// Close xkbcommon handle
 	if p.xkbState != nil {
@@ -1725,13 +1842,7 @@ func (p *Platform) Destroy() {
 	}
 
 	if p.conn != nil {
-		// Free per-window resources
-		if w != nil {
-			if w.blitGC != 0 {
-				_ = p.conn.FreeGC(w.blitGC)
-				w.blitGC = 0
-			}
-		}
+		p.destroyWindow()
 
 		// Free process-level cursor resources
 		for _, cursor := range p.cursorCache {
@@ -1747,20 +1858,6 @@ func (p *Platform) Destroy() {
 			p.blankCursorID = 0
 		}
 
-		// Destroy window and unregister
-		if w != nil && w.window != 0 {
-			p.windowMu.Lock()
-			delete(p.windows, w.window)
-			p.windowMu.Unlock()
-
-			_ = p.conn.DestroyWindow(w.window)
-			w.window = 0
-		}
-		// Free the ARGB colormap created for transparent windows.
-		if w != nil && w.colormap != 0 {
-			_ = p.conn.FreeColormap(w.colormap)
-			w.colormap = 0
-		}
 		_ = p.conn.Close()
 		p.conn = nil
 	}
@@ -2576,6 +2673,7 @@ func cursorShapeToGlyph(cursorID int) uint16 {
 
 // SetCursorMode sets cursor confinement/lock mode.
 // 0=normal, 1=locked (hidden, confined, relative deltas), 2=confined (visible, confined).
+// The mode is in force only while the window has the focus.
 func (p *Platform) SetCursorMode(mode int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -2589,98 +2687,155 @@ func (p *Platform) SetCursorMode(mode int) {
 		return
 	}
 
-	oldMode := w.cursorMode
+	// Save current mouse position on the screen, the server's own: the window
+	// sees none until the pointer first enters it, and may move while locked
+	if mode == 1 && w.cursorMode == 0 {
+		root, x, y, err := p.conn.QueryPointer(w.window)
+		w.eventMu.Lock()
+		if err == nil {
+			w.savedMouseWindow = root
+			w.savedMouseX = float64(x)
+			w.savedMouseY = float64(y)
+		} else {
+			w.savedMouseWindow = w.window
+			w.savedMouseX, w.savedMouseY = p.logicalToPhysical(w.mouseX, w.mouseY)
+		}
+		w.eventMu.Unlock()
+	}
+
+	w.eventMu.Lock()
+	wasLocked := w.cursorModeInForce == 1
 	w.cursorMode = mode
+	w.pendingPositions.Clear()
+	w.eventMu.Unlock()
 
-	switch mode {
-	case 1: // Locked
-		// Save current mouse position
-		if oldMode == 0 {
-			w.savedMouseX = w.mouseX
-			w.savedMouseY = w.mouseY
-		}
+	p.applyCursorMode(w)
 
-		// Compute window center
-		w.cursorCenterX = int16(w.width / 2)
-		w.cursorCenterY = int16(w.height / 2)
-
-		// Create invisible cursor if not already created (process-level resource)
-		if p.blankCursorID == 0 {
-			p.createBlankCursor(w)
-		}
-
-		// Grab pointer with invisible cursor, confined to our window
-		grabMask := uint16(EventMaskPointerMotion | EventMaskButtonPress | EventMaskButtonRelease)
-		_, _ = p.conn.GrabPointer(true, w.window, grabMask,
-			GrabModeAsync, GrabModeAsync, w.window, p.blankCursorID, 0)
-		w.cursorGrabbed = true
-
-		// Warp to center
-		_ = p.conn.WarpPointer(0, w.window, 0, 0, 0, 0, w.cursorCenterX, w.cursorCenterY)
-
-	case 2: // Confined
-		// Grab pointer with normal cursor, confined to window
-		grabMask := uint16(EventMaskPointerMotion | EventMaskButtonPress | EventMaskButtonRelease)
-		_, _ = p.conn.GrabPointer(true, w.window, grabMask,
-			GrabModeAsync, GrabModeAsync, w.window, 0, 0)
-		w.cursorGrabbed = true
-
-		// Restore cursor position if coming from locked mode
-		if oldMode == 1 {
-			_ = p.conn.WarpPointer(0, w.window, 0, 0, 0, 0,
-				int16(w.savedMouseX), int16(w.savedMouseY))
-		}
-
-	default: // Normal (0)
-		// Release pointer grab
-		if w.cursorGrabbed {
-			_ = p.conn.UngrabPointer(0)
-			w.cursorGrabbed = false
-		}
-
+	if mode == 0 {
 		// Restore cursor (revert to normal)
 		_ = p.conn.ChangeWindowCursor(w.window, 0)
-
-		// Restore mouse position if coming from locked mode
-		if oldMode == 1 {
-			_ = p.conn.WarpPointer(0, w.window, 0, 0, 0, 0,
-				int16(w.savedMouseX), int16(w.savedMouseY))
-		}
+	}
+	// Restore mouse position when the application lets a lock in force go
+	if wasLocked {
+		_ = p.conn.WarpPointer(0, w.savedMouseWindow, 0, 0, 0, 0,
+			int16(w.savedMouseX), int16(w.savedMouseY))
 	}
 }
 
-// GetCursorMode returns the current cursor mode.
+// SetCursorPosition moves the pointer to (x, y), logical points from the
+// window's top-left (XWarpPointer). The server reports the move as a MotionNotify,
+// which is dropped. While Locked the pointer stays parked and the point is
+// where releasing the lock puts it; while Confined the point is clamped to
+// the window.
+func (p *Platform) SetCursorPosition(x, y float64) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	w := p.primary
+	if p.conn == nil || w == nil || w.window == 0 {
+		return errors.New("x11: SetCursorPosition: no window")
+	}
+
+	physicalX, physicalY := p.logicalToPhysical(x, y)
+	targetX := int16(math.Round(physicalX))
+	targetY := int16(math.Round(physicalY))
+
+	w.eventMu.Lock()
+	defer w.eventMu.Unlock()
+
+	switch w.cursorMode {
+	case 1: // Locked
+		w.savedMouseWindow = w.window
+		w.savedMouseX = float64(targetX)
+		w.savedMouseY = float64(targetY)
+		return nil
+	case 2: // Confined
+		// The grab confines the pointer to the window; clamp here too, so
+		// the MotionNotify is found at the target.
+		targetX = min(max(targetX, 0), int16(w.width-1))
+		targetY = min(max(targetY, 0), int16(w.height-1))
+	}
+
+	if err := p.conn.WarpPointer(0, w.window, 0, 0, 0, 0, targetX, targetY); err != nil {
+		return err
+	}
+	w.pendingPositions.Add(int32(targetX), int32(targetY))
+	return nil
+}
+
+// GetCursorMode returns the cursor mode in force: Normal while the window
+// lacks the focus or the server refused the grab, whatever was requested.
 func (p *Platform) GetCursorMode() int {
 	w := p.primary
 	w.eventMu.Lock()
 	defer w.eventMu.Unlock()
-	return w.cursorMode
+	return w.cursorModeInForce
 }
 
-// handleFocusIn re-applies cursor grab when window regains focus.
-func (p *Platform) handleFocusIn(w *x11Window) {
-	w.eventMu.Lock()
-	mode := w.cursorMode
-	// Reset cursorMode temporarily so SetCursorMode doesn't early-return
-	if mode != 0 {
-		w.cursorMode = 0
-	}
-	w.eventMu.Unlock()
-
-	if mode != 0 {
-		p.SetCursorMode(mode)
-	}
-}
-
-// handleFocusOut releases cursor grab when window loses focus.
-func (p *Platform) handleFocusOut(w *x11Window) {
+// handleFocus keeps whether w has the focus, and releases the cursor grab
+// when it loses it and grabs again when it regains it.
+func (p *Platform) handleFocus(w *x11Window, focused bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if w.cursorGrabbed && p.conn != nil {
-		_ = p.conn.UngrabPointer(0)
-		w.cursorGrabbed = false
+	w.eventMu.Lock()
+	w.focused = focused
+	w.eventMu.Unlock()
+	if p.conn != nil {
+		p.applyCursorMode(w)
 	}
+}
+
+// applyCursorMode grabs the pointer for w's requested cursor mode while w has
+// the focus, and releases the grab while it does not. A mode is in force
+// only once the server grants its grab; a Locked one parks the pointer at the
+// window's center first. Must be called with p.mu held.
+func (p *Platform) applyCursorMode(w *x11Window) {
+	w.eventMu.Lock()
+	mode := 0
+	if w.focused {
+		mode = w.cursorMode
+	}
+	previousInForce := w.cursorModeInForce
+	if mode == 1 {
+		// Compute window center
+		w.cursorCenterX = int16(w.width / 2)
+		w.cursorCenterY = int16(w.height / 2)
+	}
+	w.eventMu.Unlock()
+	if mode == previousInForce {
+		return
+	}
+
+	inForce := 0
+	if mode != 0 {
+		// Locked hides the cursor; Confined keeps the window's own
+		var cursor ResourceID
+		if mode == 1 {
+			// Create invisible cursor if not already created (process-level resource)
+			if p.blankCursorID == 0 {
+				p.createBlankCursor(w)
+			}
+			cursor = p.blankCursorID
+			// Warp to center first: the grab confines a pointer outside the
+			// window to its edge, whose motion would read as a locked move
+			_ = p.conn.WarpPointer(0, w.window, 0, 0, 0, 0, w.cursorCenterX, w.cursorCenterY)
+		}
+		// Grab pointer, confined to our window
+		grabMask := uint16(EventMaskPointerMotion | EventMaskButtonPress | EventMaskButtonRelease)
+		status, err := p.conn.GrabPointer(true, w.window, grabMask,
+			GrabModeAsync, GrabModeAsync, w.window, cursor, 0)
+		if err == nil && status == 0 {
+			inForce = mode
+		}
+	}
+	if inForce == 0 && previousInForce != 0 {
+		_ = p.conn.UngrabPointer(0)
+	}
+
+	w.eventMu.Lock()
+	w.cursorModeInForce = inForce
+	w.eventMu.Unlock()
 }
 
 // createBlankCursor creates a 1x1 transparent cursor for hiding the pointer.
@@ -2761,4 +2916,29 @@ func (p *Platform) BlitPixels(pixels []byte, width, height int) error {
 	}
 
 	return nil
+}
+
+// destroyWindow frees the window's graphics context, unregisters and destroys
+// it, then frees its colormap. The caller holds p.mu and an open connection.
+func (p *Platform) destroyWindow() {
+	w := p.primary
+	if w == nil {
+		return
+	}
+	if w.blitGC != 0 {
+		_ = p.conn.FreeGC(w.blitGC)
+		w.blitGC = 0
+	}
+	if w.window != 0 {
+		p.windowMu.Lock()
+		delete(p.windows, w.window)
+		p.windowMu.Unlock()
+		_ = p.conn.DestroyWindow(w.window)
+		w.window = 0
+	}
+	// Free the ARGB colormap created for transparent windows.
+	if w.colormap != 0 {
+		_ = p.conn.FreeColormap(w.colormap)
+		w.colormap = 0
+	}
 }
