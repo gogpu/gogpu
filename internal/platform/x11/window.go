@@ -759,29 +759,90 @@ func (c *Connection) SendClientMessageDirect(window, target ResourceID, msgType 
 }
 
 func (c *Connection) sendClientMessageWithMask(window, target ResourceID, msgType Atom, eventMask uint32, data0, data1, data2, data3, data4 uint32) error {
+	req := clientMessageRequest(c.byteOrder, window, target, msgType, eventMask, [5]uint32{data0, data1, data2, data3, data4})
+	if _, err := c.sendRequest(req); err != nil {
+		return fmt.Errorf("x11: SendEvent failed: %w", err)
+	}
+	return nil
+}
+
+// clientMessageRequest encodes a SendEvent request (opcode 25) that delivers
+// a format-32 ClientMessage about window to target.
+func clientMessageRequest(bo ByteOrder, window, target ResourceID, msgType Atom, eventMask uint32, data [5]uint32) []byte {
 	eventData := make([]byte, 32)
 	eventData[0] = EventClientMessage | 0x80 // synthetic flag
 	eventData[1] = 32                        // format: 32-bit
-	c.putUint32LE(eventData[4:8], uint32(window))
-	c.putUint32LE(eventData[8:12], uint32(msgType))
-	c.putUint32LE(eventData[12:16], data0)
-	c.putUint32LE(eventData[16:20], data1)
-	c.putUint32LE(eventData[20:24], data2)
-	c.putUint32LE(eventData[24:28], data3)
-	c.putUint32LE(eventData[28:32], data4)
+	putUint32LE(eventData[4:8], uint32(window))
+	putUint32LE(eventData[8:12], uint32(msgType))
+	for i, v := range data {
+		putUint32LE(eventData[12+4*i:16+4*i], v)
+	}
 
-	e := NewEncoder(c.byteOrder)
+	e := NewEncoder(bo)
 	e.PutUint8(OpcodeSendEvent)
 	e.PutUint8(0)   // propagate = false
 	e.PutUint16(11) // length = 11 4-byte units
 	e.PutUint32(uint32(target))
 	e.PutUint32(eventMask)
 	e.PutBytes(eventData)
+	return e.Bytes()
+}
 
-	if _, err := c.sendRequest(e.Bytes()); err != nil {
-		return fmt.Errorf("x11: SendEvent failed: %w", err)
+// wmStateIconic is IconicState, the ICCCM 4.1.3.1 WM_STATE value of an
+// iconified window (NormalState is 1, WithdrawnState 0). The window manager
+// keeps WM_STATE on each top-level window it manages; a client asks for
+// IconicState with WM_CHANGE_STATE.
+const wmStateIconic = 3
+
+// iconifyRequest encodes what Xlib's XIconifyWindow sends (ICCCM 4.1.4): a
+// WM_CHANGE_STATE ClientMessage with IconicState, sent to the root window
+// with SubstructureRedirect|SubstructureNotify so the window manager gets it.
+func iconifyRequest(bo ByteOrder, window, root ResourceID, wmChangeState Atom) []byte {
+	return clientMessageRequest(bo, window, root, wmChangeState,
+		EventMaskSubstructureNotify|EventMaskSubstructureRedirect,
+		[5]uint32{wmStateIconic})
+}
+
+// IconifyWindow asks the window manager to iconify (minimize) window. With
+// no window manager running, nobody acts on the request.
+func (c *Connection) IconifyWindow(window ResourceID, atoms *StandardAtoms) error {
+	if atoms == nil || atoms.WMChangeState == AtomNone {
+		return nil
+	}
+	if _, err := c.sendRequest(iconifyRequest(c.byteOrder, window, c.RootWindow(), atoms.WMChangeState)); err != nil {
+		return fmt.Errorf("x11: IconifyWindow failed: %w", err)
 	}
 	return nil
+}
+
+// wmStateIsIconic reports whether a WM_STATE property value (format 32:
+// state, icon window) says IconicState. A missing or short value is not
+// iconic.
+func wmStateIsIconic(bo ByteOrder, data []byte) bool {
+	if len(data) < 4 {
+		return false
+	}
+	state, _ := NewDecoder(bo, data).Uint32()
+	return state == wmStateIconic
+}
+
+// atomListHas reports whether a format-32 ATOM list property value, such as
+// _NET_WM_STATE, contains atom.
+func atomListHas(bo ByteOrder, data []byte, atom Atom) bool {
+	if atom == AtomNone {
+		return false
+	}
+	d := NewDecoder(bo, data)
+	for range len(data) / 4 {
+		v, err := d.Uint32()
+		if err != nil {
+			return false
+		}
+		if Atom(v) == atom {
+			return true
+		}
+	}
+	return false
 }
 
 // SetSelectionOwner sets the owner of a selection (opcode 22).
