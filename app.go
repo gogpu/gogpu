@@ -1754,7 +1754,10 @@ func (a *App) SetCursor(cursor gpucontext.CursorShape) {
 //   - Windows: Full support (ClipCursor + ShowCursor + SetCursorPos).
 //   - Linux/X11: Full support (XGrabPointer + XWarpPointer + invisible cursor).
 //   - Linux/Wayland: Stub (not yet implemented, requires pointer constraints protocol).
-//   - macOS: Stub (not yet implemented, requires CGAssociateMouseAndMouseCursorPosition).
+//   - macOS: Locked mode (NSCursor hide + CGWarpMouseCursorPosition to the window
+//     center + CGAssociateMouseAndMouseCursorPosition). The deltas are NSEvent
+//     deltaX/deltaY, which carry the system's pointer acceleration. Confined mode
+//     is not supported and behaves as normal.
 func (a *App) SetCursorMode(mode gpucontext.CursorMode) {
 	if a.platWindow != nil {
 		a.platWindow.SetCursorMode(int(mode))
@@ -1792,7 +1795,11 @@ func (a *App) CursorMode() gpucontext.CursorMode {
 //     motion is reported. Absolute devices (remote desktop, tablets, virtual
 //     machines) report positions; their deltas are the change between two
 //     positions, in pixels.
-//   - macOS, Browser: not supported yet.
+//   - macOS: not supported; the locked-mode deltas stay accelerated. GLFW does
+//     not support it there either: unaccelerated motion needs IOKit HID
+//     (IOHIDManager), which on macOS 10.15 and later also needs the user's
+//     Input Monitoring permission.
+//   - Browser: not supported yet.
 func (a *App) SetRawMouseMotion(enabled bool) {
 	a.rawMouseMotion = enabled
 	a.applyRawMouseMotion()

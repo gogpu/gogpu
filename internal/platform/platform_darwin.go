@@ -59,6 +59,13 @@ type darwinWindow struct {
 	// Focus tracking: last known key window status for change detection.
 	lastKeyWindow bool
 	focusInited   bool // true after first pollEvents call
+
+	// Locked cursor mode (cursorlock_macos.go, cursorlock_darwin.go). lockMu
+	// guards lock; lockRestore, the cursor position before the lock in
+	// global display coordinates, is used on the main thread only.
+	lockMu      sync.Mutex
+	lock        macCursorLock
+	lockRestore darwin.NSPoint
 }
 
 // darwinPlatform implements Platform for macOS using Cocoa/AppKit.
@@ -339,6 +346,12 @@ func (p *darwinPlatform) Destroy() {
 
 	// Clean up native handlers for all windows before destroying them.
 	for _, w := range p.windows {
+		// Give the cursor back if it is locked.
+		w.lockMu.Lock()
+		w.lock.mode = 0
+		w.lockMu.Unlock()
+		w.syncCursorLock()
+
 		w.imeMu.Lock()
 		w.imeDestroyed = true
 		w.ime.setEnabled(false)
@@ -512,9 +525,22 @@ func (dw *darwinPlatformWindow) SetCursor(cursorID int) {
 	dw.platform.setCursorImpl(cursorID)
 }
 
-func (dw *darwinPlatformWindow) SetCursorMode(int) {}
-func (dw *darwinPlatformWindow) CursorMode() int   { return 0 }
-func (dw *darwinPlatformWindow) SyncFrame()        {}
+// SetCursorMode supports the locked mode (1); see macCursorLock. The
+// confined mode (2) is recorded but behaves as normal.
+func (dw *darwinPlatformWindow) SetCursorMode(mode int) {
+	if dw.owner != nil {
+		dw.owner.setCursorMode(mode)
+	}
+}
+
+func (dw *darwinPlatformWindow) CursorMode() int {
+	if dw.owner == nil {
+		return 0
+	}
+	return dw.owner.cursorMode()
+}
+
+func (dw *darwinPlatformWindow) SyncFrame() {}
 
 func (dw *darwinPlatformWindow) SetFrameless(frameless bool) {
 	dw.frameless = frameless
@@ -758,12 +784,15 @@ func (w *darwinWindow) pollEvents(app *darwin.Application) Event {
 				w.CancelIME()
 				w.flushNativeIMEReset(w.window.ContentView())
 			}
+			w.setLockFocus(isKey)
 		} else if isKey != w.lastKeyWindow {
 			w.lastKeyWindow = isKey
 			if !isKey {
 				w.CancelIME()
 				w.flushNativeIMEReset(w.window.ContentView())
 			}
+			// Release the cursor lock on focus loss, engage it again on gain.
+			w.setLockFocus(isKey)
 			w.events.Push(Event{WindowID: w.id, Type: EventFocus, Focused: isKey})
 		}
 	}
@@ -860,6 +889,9 @@ func (w *darwinWindow) handleEvent(event darwin.ID, eventType darwin.NSEventType
 
 	// Mouse move events
 	case darwin.NSEventTypeMouseMoved:
+		if w.reportLockedMotion(event, info, y) {
+			break
+		}
 		wasInWindow := w.mouseInWindow
 		w.pointerX = info.LocationX
 		w.pointerY = y
@@ -887,6 +919,9 @@ func (w *darwinWindow) handleEvent(event darwin.ID, eventType darwin.NSEventType
 	case darwin.NSEventTypeLeftMouseDragged,
 		darwin.NSEventTypeRightMouseDragged,
 		darwin.NSEventTypeOtherMouseDragged:
+		if w.reportLockedMotion(event, info, y) {
+			break
+		}
 		w.pointerX = info.LocationX
 		w.pointerY = y
 		ev := w.createPointerEvent(gpucontext.PointerMove, gpucontext.ButtonNone, info, y)
