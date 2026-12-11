@@ -149,12 +149,19 @@ type x11Window struct {
 	startTime time.Time
 
 	// Cursor mode state (0=normal, 1=locked, 2=confined)
-	cursorMode    int
-	savedMouseX   float64 // saved position before locking
-	savedMouseY   float64
-	cursorCenterX int16 // window center for warp-back in locked mode
-	cursorCenterY int16
-	cursorGrabbed bool // whether XGrabPointer is active
+	cursorMode      int
+	savedMouseX     float64 // saved position before locking
+	savedMouseY     float64
+	cursorCenterX   int16 // window center for warp-back in locked mode
+	cursorCenterY   int16
+	cursorGrabbed   bool // whether XGrabPointer is active
+	grabOwnerEvents bool // owner_events of the active locked-mode grab
+
+	// rawMotion is true while XI_RawMotion is selected on the root window
+	// for this window's locked cursor: locked-mode PointerMove deltas then
+	// come from raw device motion, not from the warp-back MotionNotify.
+	// Written under Platform.mu and eventMu, read under eventMu.
+	rawMotion bool
 
 	// XDND drag-and-drop state for this window.
 	xdndState xdndState
@@ -177,6 +184,10 @@ type Platform struct {
 
 	// XInput2 extension (nil if unavailable) — process-level
 	xi *XIExtension
+
+	// rawMouseMotion is the app's request for raw (unaccelerated) motion in
+	// locked cursor mode (guarded by mu).
+	rawMouseMotion bool
 
 	// XKB extension (nil if unavailable) — process-level
 	xkb *XkbExtension
@@ -416,17 +427,20 @@ func (p *Platform) Init(config Config) error {
 		p.initXkbcommon()
 	}
 
-	// Initialize XInput2 for touch support (non-fatal)
+	// Initialize XInput2 for touch (XI 2.2) and raw motion (XI 2.0) support (non-fatal)
 	xi, err := conn.InitXInput2()
 	if err != nil {
-		logger().Info("XInput2 touch not available", "error", err)
+		logger().Info("XInput2 not available", "error", err)
 	} else {
 		p.xi = xi
-		if xiErr := conn.XISelectTouchEvents(xi, window); xiErr != nil {
-			logger().Warn("failed to select touch events", "error", xiErr)
-			p.xi = nil
-		} else {
-			logger().Info("XInput2 touch enabled", "version", fmt.Sprintf("%d.%d", xi.MajorVer, xi.MinorVer))
+		version := fmt.Sprintf("%d.%d", xi.MajorVer, xi.MinorVer)
+		switch {
+		case !xi.SupportsTouch():
+			logger().Info("XInput2 touch not available", "version", version)
+		case conn.XISelectTouchEvents(xi, window) != nil:
+			logger().Warn("failed to select touch events", "version", version)
+		default:
+			logger().Info("XInput2 touch enabled", "version", version)
 		}
 	}
 
@@ -1100,6 +1114,7 @@ func (p *Platform) handleMotionNotify(w *x11Window, e *MotionNotifyEvent) {
 
 	w.eventMu.Lock()
 	cursorMode := w.cursorMode
+	rawMotion := w.rawMotion
 	centerX := float64(w.cursorCenterX)
 	centerY := float64(w.cursorCenterY)
 	w.mouseX = x
@@ -1121,6 +1136,12 @@ func (p *Platform) handleMotionNotify(w *x11Window, e *MotionNotifyEvent) {
 		// Warp cursor back to center
 		_ = p.conn.WarpPointer(0, w.window, 0, 0, 0, 0,
 			int16(centerX), int16(centerY))
+
+		// With raw motion, XI_RawMotion reports this movement (see
+		// handleXIRawMotion); the warp only keeps the pointer centered.
+		if rawMotion {
+			return
+		}
 
 		// Emit event with relative deltas
 		ev := w.createPointerEvent(gpucontext.PointerMove, gpucontext.ButtonNone, x, y, e.State)
@@ -1333,7 +1354,57 @@ func (p *Platform) handleGenericEvent(w *x11Window, ge *GenericEvent) {
 			return
 		}
 		w.handleXITouchEvent(dev)
+	case XIRawMotion:
+		raw, err := p.conn.ParseXIRawEvent(ge)
+		if err != nil {
+			return
+		}
+		w.handleXIRawMotion(raw)
 	}
+}
+
+// handleXIRawMotion dispatches raw (unaccelerated) device motion as a
+// locked-mode PointerMove while raw motion is on. Valuators 0 and 1 are the
+// X and Y motion of a relative pointer device; events without them (a smooth
+// scroll wheel, for one) and events that arrive after the selection ended
+// are dropped. X/Y stay at the last pointer position, as in locked mode.
+func (w *x11Window) handleXIRawMotion(e *XIRawEvent) {
+	dx, hasX := e.RawValuator(0)
+	dy, hasY := e.RawValuator(1)
+	if (!hasX && !hasY) || (dx == 0 && dy == 0) {
+		return
+	}
+
+	w.eventMu.Lock()
+	active := w.rawMotion && w.cursorMode == 1
+	x, y := w.mouseX, w.mouseY
+	buttons, modifiers := w.buttons, w.modifiers
+	w.eventMu.Unlock()
+	if !active {
+		return
+	}
+
+	var pressure float32
+	if buttons != gpucontext.ButtonsNone {
+		pressure = 0.5
+	}
+	w.dispatchPointerEvent(gpucontext.PointerEvent{
+		Type:        gpucontext.PointerMove,
+		PointerID:   1,
+		X:           x,
+		Y:           y,
+		DeltaX:      dx,
+		DeltaY:      dy,
+		Pressure:    pressure,
+		Width:       1,
+		Height:      1,
+		PointerType: gpucontext.PointerTypeMouse,
+		IsPrimary:   true,
+		Button:      gpucontext.ButtonNone,
+		Buttons:     buttons,
+		Modifiers:   modifiers,
+		Timestamp:   w.eventTimestamp(),
+	})
 }
 
 // handleUnknownEvent checks if an unrecognized X11 event is an XKB extension event.
@@ -2591,6 +2662,7 @@ func (p *Platform) SetCursorMode(mode int) {
 
 	oldMode := w.cursorMode
 	w.cursorMode = mode
+	defer p.syncRawMotion(w)
 
 	switch mode {
 	case 1: // Locked
@@ -2610,10 +2682,7 @@ func (p *Platform) SetCursorMode(mode int) {
 		}
 
 		// Grab pointer with invisible cursor, confined to our window
-		grabMask := uint16(EventMaskPointerMotion | EventMaskButtonPress | EventMaskButtonRelease)
-		_, _ = p.conn.GrabPointer(true, w.window, grabMask,
-			GrabModeAsync, GrabModeAsync, w.window, p.blankCursorID, 0)
-		w.cursorGrabbed = true
+		p.grabLockedPointer(w, !wantsRawMotion(p.rawMouseMotion, p.xi != nil, mode, true))
 
 		// Warp to center
 		_ = p.conn.WarpPointer(0, w.window, 0, 0, 0, 0, w.cursorCenterX, w.cursorCenterY)
@@ -2680,6 +2749,87 @@ func (p *Platform) handleFocusOut(w *x11Window) {
 	if w.cursorGrabbed && p.conn != nil {
 		_ = p.conn.UngrabPointer(0)
 		w.cursorGrabbed = false
+	}
+	p.syncRawMotion(w)
+}
+
+// RawMouseMotionSupported reports whether the server can deliver raw
+// (unaccelerated) motion: XInput 2.0 or later.
+func (p *Platform) RawMouseMotionSupported() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.xi != nil
+}
+
+// SetRawMouseMotion turns raw motion on or off. While it is on and the
+// cursor is locked and grabbed, locked-mode PointerMove deltas come from
+// XI_RawMotion instead of the warp-back MotionNotify.
+func (p *Platform) SetRawMouseMotion(enabled bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.rawMouseMotion = enabled
+	if p.primary != nil {
+		p.syncRawMotion(p.primary)
+	}
+}
+
+// RawMouseMotion reports whether raw motion was asked for.
+func (p *Platform) RawMouseMotion() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.rawMouseMotion
+}
+
+// wantsRawMotion reports whether XI_RawMotion should be selected: raw motion
+// was asked for, the server supports it, and the cursor is locked and grabbed
+// (a focus loss releases the grab, and with it the raw motion).
+func wantsRawMotion(requested, supported bool, cursorMode int, grabbed bool) bool {
+	return requested && supported && cursorMode == 1 && grabbed
+}
+
+// grabLockedPointer grabs the pointer for locked mode: confined to w, with
+// the blank cursor. Must be called with p.mu held.
+//
+// With raw motion on, the grab does not use owner_events. The X server
+// (seen with 21.1) delivers a raw event to the grabbing client both through
+// an owner_events grab and through the client's root window selection, so
+// every XI_RawMotion would arrive twice. The pointer is confined to w, which
+// has no children, so owner_events changes nothing else here.
+func (p *Platform) grabLockedPointer(w *x11Window, ownerEvents bool) {
+	grabMask := uint16(EventMaskPointerMotion | EventMaskButtonPress | EventMaskButtonRelease)
+	_, _ = p.conn.GrabPointer(ownerEvents, w.window, grabMask,
+		GrabModeAsync, GrabModeAsync, w.window, p.blankCursorID, 0)
+	w.cursorGrabbed = true
+	w.grabOwnerEvents = ownerEvents
+}
+
+// syncRawMotion selects or deselects XI_RawMotion on the root window so the
+// selection matches wantsRawMotion, and replaces an active locked-mode grab
+// whose owner_events no longer fits (see grabLockedPointer). Must be called
+// with p.mu held.
+func (p *Platform) syncRawMotion(w *x11Window) {
+	want := wantsRawMotion(p.rawMouseMotion, p.xi != nil, w.cursorMode, w.cursorGrabbed)
+	w.eventMu.Lock()
+	selected := w.rawMotion
+	w.eventMu.Unlock()
+	if want == selected || p.conn == nil {
+		return
+	}
+	regrab := w.cursorMode == 1 && w.cursorGrabbed && w.grabOwnerEvents == want
+	if regrab && want {
+		p.grabLockedPointer(w, false)
+	}
+	if err := p.conn.XISelectRawMotion(p.xi, p.conn.RootWindow(), want); err != nil {
+		logger().Warn("x11: XI_RawMotion selection failed", "enable", want, "error", err)
+		if want {
+			return
+		}
+	}
+	w.eventMu.Lock()
+	w.rawMotion = want
+	w.eventMu.Unlock()
+	if regrab && !want {
+		p.grabLockedPointer(w, true)
 	}
 }
 
