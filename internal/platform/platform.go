@@ -373,6 +373,27 @@ type PlatformWindow interface {
 	Destroy()
 }
 
+// RawMouseMotionController is an optional PlatformWindow interface for
+// windows that can report raw (unaccelerated) pointer motion while the cursor
+// is locked (cursor mode 1), like GLFW_RAW_MOUSE_MOTION. With raw motion on,
+// locked-mode PointerMove DeltaX/DeltaY are device motion before the OS
+// pointer-acceleration curve; otherwise they are unchanged.
+//
+// Windows that don't implement it don't support raw motion; callers use type
+// assertion.
+type RawMouseMotionController interface {
+	// SetRawMouseMotion turns raw motion on or off. It may be called in any
+	// cursor mode; it only changes the deltas while the cursor is locked.
+	SetRawMouseMotion(enabled bool)
+
+	// RawMouseMotion reports whether raw motion was asked for.
+	RawMouseMotion() bool
+
+	// RawMouseMotionSupported reports whether this window's display server
+	// can deliver raw motion.
+	RawMouseMotionSupported() bool
+}
+
 // DragResult describes how a drag-and-drop operation ended.
 type DragResult int
 
