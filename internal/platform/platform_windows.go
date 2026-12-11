@@ -26,6 +26,9 @@ const (
 	wmGetMinMaxInfo    = 0x0024
 	wmClose            = 0x0010
 	wmSetCursor        = 0x0020
+	wmMove             = 0x0003
+	wmMouseActivate    = 0x0021 // Mouse click on an inactive window
+	wmCaptureChanged   = 0x0215 // Mouse capture lost (lParam: new owner)
 	wmEnterSizeMove    = 0x0231 // Start of resize/move modal loop
 	wmExitSizeMove     = 0x0232 // End of resize/move modal loop
 	wmKeydown          = 0x0100
@@ -382,10 +385,13 @@ var (
 	procReleaseCapture = user32.NewProc("ReleaseCapture")
 
 	// Cursor confinement and positioning (for CursorMode locked/confined)
-	procClipCursor   = user32.NewProc("ClipCursor")
-	procShowCursorW  = user32.NewProc("ShowCursor")
-	procSetCursorPos = user32.NewProc("SetCursorPos")
-	procGetCursorPos = user32.NewProc("GetCursorPos")
+	procClipCursor      = user32.NewProc("ClipCursor")
+	procShowCursorW     = user32.NewProc("ShowCursor")
+	procSetCursorPos    = user32.NewProc("SetCursorPos")
+	procIsIconic        = user32.NewProc("IsIconic")
+	procGetActiveWindow = user32.NewProc("GetActiveWindow")
+	procGetCapture      = user32.NewProc("GetCapture")
+	procGetCursorPos    = user32.NewProc("GetCursorPos")
 
 	// Pointer input (WM_POINTER*, Windows 8+)
 	procGetPointerInfo    = user32.NewProc("GetPointerInfo")
@@ -606,6 +612,10 @@ type win32Window struct {
 	cursorHidden  bool  // tracks ShowCursor balance
 	lockClientX   int32 // window center in client coords (raw motion X/Y)
 	lockClientY   int32
+	// frameAction is set when a click on the title bar or frame activates
+	// the window: the lock waits until that click or drag is over (window
+	// thread only).
+	frameAction bool
 
 	// Raw mouse motion (rawinput.go, rawinput_windows.go). rawMu guards raw;
 	// rawBuf is the WM_INPUT buffer, reused for every record (window thread).
@@ -1867,6 +1877,17 @@ func (w *win32Window) applyCursorMode(oldMode int) {
 	if mode != 0 && w.isInactive() {
 		return
 	}
+	if mode != 0 && w.isIconic() {
+		// A minimized window has an empty client area far off screen:
+		// clipping or warping there would throw the cursor away. The lock
+		// comes back with the restore WM_SIZE.
+		procClipCursor.Call(0)
+		if w.cursorHidden {
+			procShowCursorW.Call(1)
+			w.cursorHidden = false
+		}
+		return
+	}
 
 	switch mode {
 	case 1: // Locked
@@ -3013,7 +3034,16 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 	case wmActivate:
 		// Release cursor grab and raw input on focus loss, re-grab on focus gain.
 		activationState := wParam & 0xFFFF
-		w.setActive(activationState != waInactive)
+		if activationState == waInactive {
+			w.frameAction = false
+		}
+		// Activated by a click on the title bar or frame: the lock would
+		// clip and hide the cursor before the click lands, so a click on
+		// Close would hit the client area and a title-bar drag would start
+		// from the window center. The window counts as inactive until the
+		// click or drag is over (WM_CAPTURECHANGED, WM_EXITSIZEMOVE), as
+		// GLFW does.
+		w.setActive(activationState != waInactive && !w.frameAction)
 		if activationState == waInactive && w.cursorMode != 0 {
 			procClipCursor.Call(0)
 			if w.cursorHidden {
@@ -3025,6 +3055,28 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 			w.applyCursorMode(w.cursorMode)
 		}
 		w.syncRawInput()
+
+	case wmMouseActivate:
+		// HIWORD(lParam) is the mouse message, LOWORD the hit test.
+		if (lParam>>16)&0xFFFF == wmLButtonDown && lParam&0xFFFF != htClient {
+			w.frameAction = true
+		}
+
+	case wmCaptureChanged:
+		// The title-bar or frame click that activated the window is over.
+		if lParam == 0 && w.frameAction {
+			w.endFrameAction()
+		}
+
+	case wmMove:
+		// A moved window needs its clip rect and warp-back point again.
+		// During an interactive move WM_EXITSIZEMOVE does it once at the end.
+		w.sizeMu.RLock()
+		inModal := w.inSizeMove
+		w.sizeMu.RUnlock()
+		if !inModal && !w.frameAction && w.cursorMode != 0 {
+			w.applyCursorMode(w.cursorMode)
+		}
 
 	case wmDropFiles:
 		p.handleDropFiles(w, wParam)
@@ -3197,12 +3249,36 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 		if !inModal {
 			procKillTimer.Call(uintptr(w.hwnd), renderTimerID)
 		}
+		// A frame click that started no capture and no move or resize (the
+		// border of a fixed-size window, HTNOWHERE) sends no
+		// WM_CAPTURECHANGED or WM_EXITSIZEMOVE: end the wait for the lock
+		// here, or it would only come back with the next client click.
+		if w.frameAction && !inModal {
+			if capture, _, _ := procGetCapture.Call(); capture != uintptr(w.hwnd) {
+				w.endFrameAction()
+			}
+		}
 		return ret
 
 	case wmEnterSizeMove:
 		w.sizeMu.Lock()
 		w.inSizeMove = true
 		w.sizeMu.Unlock()
+
+		// A move or resize from the keyboard (Alt+Space) on a locked or
+		// confined window: give the cursor back for the duration, as GLFW
+		// does; WM_EXITSIZEMOVE takes it again. A mouse move or resize can
+		// only start from a frame click, which already waits (frameAction).
+		if w.cursorMode != 0 && !w.frameAction && !w.isInactive() {
+			w.frameAction = true
+			w.setActive(false)
+			procClipCursor.Call(0)
+			if w.cursorHidden {
+				procShowCursorW.Call(1)
+				w.cursorHidden = false
+			}
+			w.syncRawInput()
+		}
 
 		// Ensure render timer is running for the modal resize/move loop.
 		// Timer may already be running from WM_NCLBUTTONDOWN; SetTimer with
@@ -3217,6 +3293,13 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 		w.sizeMu.Lock()
 		w.inSizeMove = false
 		w.sizeMu.Unlock()
+
+		// The move or resize is over: lock again where the window is now.
+		if w.frameAction {
+			w.endFrameAction()
+		} else if w.cursorMode != 0 {
+			w.applyCursorMode(w.cursorMode)
+		}
 
 		// Queue final resize event when resize ends
 		w.updateSize()

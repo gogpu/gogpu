@@ -91,6 +91,29 @@ func (w *win32Window) setActive(active bool) {
 	w.rawMu.Unlock()
 }
 
+// endFrameAction ends the wait that a title-bar or frame click started on
+// activation (see wmMouseActivate): the window counts as active again and
+// the lock is applied. Window thread only.
+func (w *win32Window) endFrameAction() {
+	w.frameAction = false
+	// Deactivated meanwhile: WM_ACTIVATE already left the lock off.
+	if active, _, _ := procGetActiveWindow.Call(); active != uintptr(w.hwnd) {
+		return
+	}
+	w.setActive(true)
+	if w.cursorMode != 0 {
+		w.applyCursorMode(w.cursorMode)
+		return
+	}
+	w.syncRawInput()
+}
+
+// isIconic reports whether the window is minimized.
+func (w *win32Window) isIconic() bool {
+	r, _, _ := procIsIconic.Call(uintptr(w.hwnd))
+	return r != 0
+}
+
 // isInactive reports whether the window lost activation (see setActive).
 func (w *win32Window) isInactive() bool {
 	w.rawMu.Lock()

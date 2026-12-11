@@ -144,7 +144,10 @@ func (s *rawMotionState) motion(m rawMouse, width, height int32) (dx, dy float64
 	if m.flags&mouseMoveAbsolute == 0 {
 		return float64(m.lastX), float64(m.lastY), m.lastX != 0 || m.lastY != 0
 	}
-	if width <= 0 || height <= 0 {
+	// Button and wheel records from absolute devices carry (0, 0), not a
+	// position (SDL skips them too): a real move to the corner would be lost,
+	// but taking (0, 0) as one would jump there and back.
+	if width <= 0 || height <= 0 || (m.lastX == 0 && m.lastY == 0) {
 		return 0, 0, false
 	}
 	virtual := m.flags&mouseVirtualDesktop != 0

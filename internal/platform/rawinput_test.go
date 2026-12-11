@@ -197,14 +197,21 @@ func TestRawMotionAbsolute(t *testing.T) {
 	check("no motion", abs(0, 32768, 32768), 1920, 1080, 0, 0, false)
 
 	// Switching to virtual-desktop coordinates resets the reference.
-	check("virtual desktop, first sample", abs(mouseVirtualDesktop, 0, 0), 3840, 1080, 0, 0, false)
+	// (1, 1) scales to pixel (0, 0); a record at exactly (0, 0) is ignored.
+	check("virtual desktop, first sample", abs(mouseVirtualDesktop, 1, 1), 3840, 1080, 0, 0, false)
 	check("virtual desktop move", abs(mouseVirtualDesktop, 65535, 65535), 3840, 1080, 3840, 1080, true)
 
 	// A new registration resets the reference too.
 	var r rawRegistrations
 	s.requested = true
 	s.sync(1, r.set)
-	check("after registration", abs(mouseVirtualDesktop, 0, 0), 3840, 1080, 0, 0, false)
+	check("after registration", abs(mouseVirtualDesktop, 1, 1), 3840, 1080, 0, 0, false)
+
+	// A button or wheel record from an absolute device carries (0, 0): it is
+	// not a move to the corner and keeps the reference.
+	check("to the middle", abs(mouseVirtualDesktop, 32768, 32768), 3840, 1080, 1920, 540, true)
+	check("button record (0, 0)", abs(mouseVirtualDesktop, 0, 0), 3840, 1080, 0, 0, false)
+	check("move after the button record", abs(mouseVirtualDesktop, 65535, 65535), 3840, 1080, 1920, 540, true)
 
 	// Without a screen size there is nothing to scale to.
 	check("no screen size", abs(0, 10, 10), 0, 0, 0, 0, false)
