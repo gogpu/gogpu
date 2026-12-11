@@ -106,6 +106,10 @@ type App struct {
 	imeSurrounding    gpucontext.IMESurroundingText
 	imeSurroundingSet bool
 
+	// rawMouseMotion is the SetRawMouseMotion request, kept on App so it can
+	// be made before Run creates the native window; initPlatform replays it.
+	rawMouseMotion bool
+
 	// Input state for Ebiten-style polling (KeyJustPressed, etc.)
 	inputState *input.State
 
@@ -691,6 +695,9 @@ func (a *App) initPlatform() (platform.PlatformWindow, error) {
 	// Store the primary platform window for per-window operations.
 	a.platWindow = platWindow
 	a.attachIMEWindow(platWindow)
+	if a.rawMouseMotion {
+		a.applyRawMouseMotion()
+	}
 
 	if a.hitTestCallback != nil {
 		a.applyHitTestCallback()
@@ -1735,7 +1742,8 @@ func (a *App) SetCursor(cursor gpucontext.CursorShape) {
 //   - CursorModeNormal (0): Default — cursor is visible and moves freely.
 //   - CursorModeLocked (1): Cursor is hidden and confined to the window.
 //     Mouse movement is reported as relative deltas (DeltaX/DeltaY on PointerEvent).
-//     Equivalent to SDL_SetRelativeMouseMode(SDL_TRUE).
+//     Equivalent to SDL_SetRelativeMouseMode(SDL_TRUE). The deltas carry the OS
+//     pointer acceleration unless SetRawMouseMotion(true) is on.
 //   - CursorModeConfined (2): Cursor is visible but confined to the window bounds.
 //     Equivalent to SDL_SetWindowMouseGrab(SDL_TRUE).
 //
@@ -1759,6 +1767,51 @@ func (a *App) CursorMode() gpucontext.CursorMode {
 		return gpucontext.CursorMode(a.platWindow.CursorMode())
 	}
 	return gpucontext.CursorModeNormal
+}
+
+// SetRawMouseMotion turns raw (unaccelerated) mouse motion on or off.
+//
+// While it is on and the cursor is locked (CursorModeLocked), PointerMove
+// DeltaX/DeltaY are the mouse's own motion, before the OS pointer-acceleration
+// curve, which is what FPS-style mouse look wants. Equivalent to GLFW's
+// GLFW_RAW_MOUSE_MOTION. In the other cursor modes, and with raw motion off
+// (the default), pointer events are unchanged.
+//
+// It may be called before Run and in any cursor mode. It has no effect where
+// RawMouseMotionSupported is false.
+//
+// Platform support:
+//   - Linux/Wayland: the unaccelerated deltas of zwp_relative_pointer_v1, when
+//     the compositor offers that protocol.
+//   - Linux/X11: XInput2 XI_RawMotion (XInput 2.0 or later), in device units
+//     (not divided by the HiDPI scale). The pointer is still warped back to
+//     the window center, but only the raw motion is reported.
+//   - Windows, macOS, Browser: not supported yet.
+func (a *App) SetRawMouseMotion(enabled bool) {
+	a.rawMouseMotion = enabled
+	a.applyRawMouseMotion()
+}
+
+// RawMouseMotion reports whether raw mouse motion was asked for with
+// SetRawMouseMotion. It does not say whether the platform supports it; see
+// RawMouseMotionSupported.
+func (a *App) RawMouseMotion() bool {
+	return a.rawMouseMotion
+}
+
+// RawMouseMotionSupported reports whether the window can deliver raw mouse
+// motion (see SetRawMouseMotion). It is false before Run creates the window.
+func (a *App) RawMouseMotionSupported() bool {
+	c, ok := a.platWindow.(platform.RawMouseMotionController)
+	return ok && c.RawMouseMotionSupported()
+}
+
+// applyRawMouseMotion forwards the raw mouse motion request to the primary
+// window, if it supports raw motion.
+func (a *App) applyRawMouseMotion() {
+	if c, ok := a.platWindow.(platform.RawMouseMotionController); ok {
+		c.SetRawMouseMotion(a.rawMouseMotion)
+	}
 }
 
 // DarkMode returns true if the system dark mode is active.
