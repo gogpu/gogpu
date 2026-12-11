@@ -369,6 +369,98 @@ func TestApp_SetCursorMode_CursorMode(t *testing.T) {
 }
 
 // =============================================================================
+// SetRawMouseMotion / RawMouseMotion / RawMouseMotionSupported
+// =============================================================================
+
+// mockRawMotionWindow is a window that supports raw mouse motion.
+type mockRawMotionWindow struct {
+	mockWindow
+	raw       bool
+	supported bool
+	calls     int
+}
+
+func (m *mockRawMotionWindow) SetRawMouseMotion(enabled bool) { m.raw = enabled; m.calls++ }
+func (m *mockRawMotionWindow) RawMouseMotion() bool           { return m.raw }
+func (m *mockRawMotionWindow) RawMouseMotionSupported() bool  { return m.supported }
+
+func TestApp_RawMouseMotion_DefaultsOff(t *testing.T) {
+	app := &App{platWindow: &mockRawMotionWindow{supported: true}}
+	if app.RawMouseMotion() {
+		t.Error("RawMouseMotion should default to false")
+	}
+}
+
+func TestApp_RawMouseMotion_ForwardsToWindow(t *testing.T) {
+	win := &mockRawMotionWindow{supported: true}
+	app := &App{platWindow: win}
+
+	if !app.RawMouseMotionSupported() {
+		t.Error("RawMouseMotionSupported should ask the window")
+	}
+	app.SetRawMouseMotion(true)
+	if !win.raw || !app.RawMouseMotion() {
+		t.Errorf("SetRawMouseMotion(true): window raw = %v, app raw = %v", win.raw, app.RawMouseMotion())
+	}
+	app.SetRawMouseMotion(false)
+	if win.raw || app.RawMouseMotion() {
+		t.Errorf("SetRawMouseMotion(false): window raw = %v, app raw = %v", win.raw, app.RawMouseMotion())
+	}
+}
+
+func TestApp_RawMouseMotion_UnsupportedWindow(t *testing.T) {
+	app := &App{}
+	if app.RawMouseMotionSupported() {
+		t.Error("RawMouseMotionSupported should be false before the window exists")
+	}
+
+	// A window without raw motion support: the request is kept, not applied.
+	app.platWindow = &mockWindow{}
+	app.SetRawMouseMotion(true)
+	if app.RawMouseMotionSupported() {
+		t.Error("RawMouseMotionSupported should be false for a window without raw motion")
+	}
+	if !app.RawMouseMotion() {
+		t.Error("RawMouseMotion should report the request even where unsupported")
+	}
+}
+
+func TestInitPlatform_ReplaysRawMouseMotion(t *testing.T) {
+	win := &mockRawMotionWindow{supported: true}
+	old := newPlatformManagerFn
+	newPlatformManagerFn = func() platform.PlatformManager {
+		return &mockManagerWithWindow{win: win}
+	}
+	defer func() { newPlatformManagerFn = old }()
+
+	app := NewApp(DefaultConfig())
+	app.SetRawMouseMotion(true) // before Run: no window yet
+	if _, err := app.initPlatform(); err != nil {
+		t.Fatalf("initPlatform: %v", err)
+	}
+	if !win.raw || win.calls != 1 {
+		t.Errorf("initPlatform: window raw = %v after %d calls, want true after 1", win.raw, win.calls)
+	}
+}
+
+func TestInitPlatform_LeavesRawMouseMotionOffByDefault(t *testing.T) {
+	win := &mockRawMotionWindow{supported: true}
+	old := newPlatformManagerFn
+	newPlatformManagerFn = func() platform.PlatformManager {
+		return &mockManagerWithWindow{win: win}
+	}
+	defer func() { newPlatformManagerFn = old }()
+
+	app := NewApp(DefaultConfig())
+	if _, err := app.initPlatform(); err != nil {
+		t.Fatalf("initPlatform: %v", err)
+	}
+	if win.calls != 0 {
+		t.Errorf("initPlatform called SetRawMouseMotion %d times without a request", win.calls)
+	}
+}
+
+// =============================================================================
 // SetFullscreen / IsFullscreen / ToggleFullscreen
 // =============================================================================
 
