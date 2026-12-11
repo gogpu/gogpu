@@ -1786,7 +1786,13 @@ func (a *App) CursorMode() gpucontext.CursorMode {
 //   - Linux/X11: XInput2 XI_RawMotion (XInput 2.0 or later), in device units
 //     (not divided by the HiDPI scale). The pointer is still warped back to
 //     the window center, but only the raw motion is reported.
-//   - Windows, macOS, Browser: not supported yet.
+//   - Windows: raw input (WM_INPUT), registered for the window only while it
+//     is locked and active, in device units (not divided by the DPI scale).
+//     The cursor is still warped back to the window center, but only the raw
+//     motion is reported. Absolute devices (remote desktop, tablets, virtual
+//     machines) report positions; their deltas are the change between two
+//     positions, in pixels.
+//   - macOS, Browser: not supported yet.
 func (a *App) SetRawMouseMotion(enabled bool) {
 	a.rawMouseMotion = enabled
 	a.applyRawMouseMotion()

@@ -603,7 +603,15 @@ type win32Window struct {
 	savedCursorY  int32
 	cursorCenterX int32 // window center in screen coords (for warp-back)
 	cursorCenterY int32
-	cursorHidden  bool // tracks ShowCursor balance
+	cursorHidden  bool  // tracks ShowCursor balance
+	lockClientX   int32 // window center in client coords (raw motion X/Y)
+	lockClientY   int32
+
+	// Raw mouse motion (rawinput.go, rawinput_windows.go). rawMu guards raw;
+	// rawBuf is the WM_INPUT buffer, reused for every record (window thread).
+	rawMu  sync.Mutex
+	raw    rawMotionState
+	rawBuf [rawInputBufferWords]uint64
 
 	// Window size constraints in logical pixels (0 = unconstrained)
 	minWidth  int
@@ -1302,6 +1310,7 @@ func (w *win32Window) StartDrag(paths []string, done func(DragResult)) {
 
 func (w *win32Window) Destroy() {
 	w.destroyIMEState()
+	w.releaseRawInput()
 	if w.platform != nil {
 		w.platform.windowMu.Lock()
 		delete(w.platform.windows, w.hwnd)
@@ -1479,6 +1488,7 @@ func (p *windowsPlatform) Destroy() {
 			continue
 		}
 		w.destroyIMEState()
+		w.releaseRawInput()
 		w.imeMu.Lock()
 		hwnd := uintptr(w.hwnd)
 		w.imeMu.Unlock()
@@ -1836,14 +1846,30 @@ func (w *win32Window) setCursorMode(mode int) {
 	oldMode := w.cursorMode
 	w.cursorMode = mode
 
-	switch mode {
-	case 1: // Locked
+	if mode == 1 {
 		// Save current cursor position for restoration
 		var pt point
 		procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 		w.savedCursorX = pt.x
 		w.savedCursorY = pt.y
+	}
+	w.applyCursorMode(oldMode)
+}
 
+// applyCursorMode applies the native state of w.cursorMode (clip, hidden
+// cursor, warp to center) coming from oldMode, then the raw input
+// registration. With oldMode == w.cursorMode it re-applies the mode, as on
+// activation and resize, without touching the saved cursor position. While
+// the window is inactive, a lock or confinement waits for WM_ACTIVATE.
+func (w *win32Window) applyCursorMode(oldMode int) {
+	defer w.syncRawInput()
+	mode := w.cursorMode
+	if mode != 0 && w.isInactive() {
+		return
+	}
+
+	switch mode {
+	case 1: // Locked
 		// Compute window center in screen coordinates
 		w.updateCursorClipRect()
 
@@ -1922,6 +1948,8 @@ func (w *win32Window) updateCursorClipRect() {
 	procClientToScreen.Call(uintptr(w.hwnd), uintptr(unsafe.Pointer(&origin)))
 	w.cursorCenterX = origin.x + (r.right-r.left)/2
 	w.cursorCenterY = origin.y + (r.bottom-r.top)/2
+	w.lockClientX = (r.right - r.left) / 2
+	w.lockClientY = (r.bottom - r.top) / 2
 }
 
 func (p *windowsPlatform) SetFrameless(frameless bool) {
@@ -2983,8 +3011,9 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 		return 0
 
 	case wmActivate:
-		// Release cursor grab on focus loss, re-grab on focus gain.
+		// Release cursor grab and raw input on focus loss, re-grab on focus gain.
 		activationState := wParam & 0xFFFF
+		w.setActive(activationState != waInactive)
 		if activationState == waInactive && w.cursorMode != 0 {
 			procClipCursor.Call(0)
 			if w.cursorHidden {
@@ -2993,8 +3022,9 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 			}
 		}
 		if activationState != waInactive && w.cursorMode != 0 {
-			w.setCursorMode(w.cursorMode)
+			w.applyCursorMode(w.cursorMode)
 		}
+		w.syncRawInput()
 
 	case wmDropFiles:
 		p.handleDropFiles(w, wParam)
@@ -3144,7 +3174,7 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 
 			// Update cursor clip rect if locked or confined
 			if w.cursorMode != 0 {
-				w.setCursorMode(w.cursorMode)
+				w.applyCursorMode(w.cursorMode)
 			}
 		}
 		return 0
@@ -3393,12 +3423,17 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 		w.dispatchPointerEvent(ev)
 		return 0
 
+	case wmInput:
+		// Raw mouse motion while locked. WM_INPUT then goes on to
+		// DefWindowProc, which the system needs to clean up the record.
+		w.handleRawInput(lParam)
+
 	// Mouse movement
 	case wmMouseMove:
 		x, y := extractMousePos(lParam)
 
 		// In locked mode, compute delta from center and warp back
-		if w.cursorMode == 1 {
+		if w.cursorMode == 1 && !w.isInactive() {
 			// Convert client coords to screen coords to compare with center
 			var screenPt point
 			screenPt.x = int32(x)
@@ -3422,6 +3457,12 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 			w.modifiers = extractModifiers(wParam)
 			w.mouseInWindow = true
 			w.mouseMu.Unlock()
+
+			// With raw motion, WM_INPUT reports this movement (see
+			// handleRawInput); the warp only keeps the cursor centered.
+			if w.rawInputReports() {
+				return 0
+			}
 
 			// Emit move event with relative deltas
 			ev := w.createPointerEvent(gpucontext.PointerMove, gpucontext.ButtonNone, x, y, wParam)
