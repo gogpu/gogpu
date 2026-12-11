@@ -239,31 +239,7 @@ func xdgSurfaceConfigureCb(data, xdgSurface, serial uintptr) {
 		h.csdPendingRepaint = false
 	}
 
-	// Window geometry per state (winit/libdecor enterprise pattern):
-	//   Normal:     (0, 0, contentW, contentH) — title bar outside geometry (CSD standard)
-	//   Maximize:   (0, -tbH, contentW, contentH+tbH) — title bar inside geometry via negative offset
-	//   Fullscreen: (0, 0, configW, configH) — no decorations, full area
-	if h.csdActive && h.csdContentW > 0 {
-		tbH := h.csdPainter.TitleBarHeight()
-		geoX := int32(0)
-		geoY := int32(0)
-		geoW := h.csdContentW
-		geoH := h.csdContentH
-		if h.csdState.Fullscreen {
-			geoW = h.configuredW
-			geoH = h.configuredH
-		} else if h.csdState.Maximized {
-			geoY = -int32(tbH)
-			geoH = h.csdContentH + tbH
-		}
-		slog.Debug("set_window_geometry CSD", "x", geoX, "y", geoY, "w", geoW, "h", geoH)
-		h.marshalVoid(h.xdgSurface, 3, uintptr(uint32(geoX)), uintptr(uint32(geoY)),
-			uintptr(uint32(geoW)), uintptr(uint32(geoH)))
-	} else if h.configuredW > 0 && h.configuredH > 0 {
-		slog.Debug("set_window_geometry non-CSD", "w", h.configuredW, "h", h.configuredH)
-		h.marshalVoid(h.xdgSurface, 3, 0, 0,
-			uintptr(uint32(h.configuredW)), uintptr(uint32(h.configuredH)))
-	}
+	h.setWindowGeometry()
 
 	// Damage entire buffer before commit so compositor knows what changed (#272).
 	// wl_surface.damage_buffer = opcode 9 (v4+), signature "iiii".
@@ -574,6 +550,78 @@ func (h *LibwaylandHandle) SetAppID(appID string) {
 	pinner.Pin(&buf[0])
 	h.marshalVoid(h.xdgToplevel, 3, uintptr(unsafe.Pointer(&buf[0])))
 	pinner.Unpin()
+}
+
+// windowGeometry returns the xdg_surface window geometry for the current
+// state (winit/libdecor enterprise pattern):
+//
+//	Normal:     (0, 0, contentW, contentH) — title bar outside geometry (CSD standard)
+//	Maximize:   (0, -tbH, contentW, contentH+tbH) — title bar inside geometry via negative offset
+//	Fullscreen: (0, 0, configW, configH) — no decorations, full area
+//
+// Without CSD the geometry is the configured (or requested) size. ok is false
+// while no size is known yet.
+func (h *LibwaylandHandle) windowGeometry() (x, y, w, ht int32, ok bool) {
+	if h.csdActive && h.csdContentW > 0 {
+		w, ht = int32(h.csdContentW), int32(h.csdContentH)
+		if h.csdState.Fullscreen {
+			w, ht = int32(h.configuredW), int32(h.configuredH)
+		} else if h.csdState.Maximized && h.csdPainter != nil {
+			tbH := int32(h.csdPainter.TitleBarHeight())
+			y = -tbH
+			ht += tbH
+		}
+		return x, y, w, ht, true
+	}
+	if h.configuredW > 0 && h.configuredH > 0 {
+		return 0, 0, int32(h.configuredW), int32(h.configuredH), true
+	}
+	return 0, 0, 0, 0, false
+}
+
+// setWindowGeometry sends xdg_surface.set_window_geometry (opcode 3) with
+// windowGeometry. The geometry is double-buffered: it takes effect with the
+// next commit of the main surface.
+func (h *LibwaylandHandle) setWindowGeometry() {
+	x, y, w, ht, ok := h.windowGeometry()
+	if !ok || h.xdgSurface == 0 {
+		return
+	}
+	slog.Debug("set_window_geometry", "csd", h.csdActive, "x", x, "y", y, "w", w, "h", ht)
+	h.marshalVoid(h.xdgSurface, 3, uintptr(uint32(x)), uintptr(uint32(y)),
+		uintptr(uint32(w)), uintptr(uint32(ht)))
+}
+
+// RequestContentSize makes width x height (logical pixels) the content size
+// of a floating window, the way a client resizes itself on Wayland: the
+// window geometry (and the CSD decorations, if any) change with the next
+// commit of the main surface, which is the next presented frame, drawn at
+// the new size. The compositor then knows the new size, and its later
+// configure events carry it instead of the old one (#608).
+//
+// The caller must not use it for a maximized, fullscreen or tiled window,
+// where the compositor owns the size.
+func (h *LibwaylandHandle) RequestContentSize(width, height int) {
+	if width <= 0 || height <= 0 {
+		return
+	}
+	// Serialize with the render thread's WSI calls on the same wl_display
+	// (ADR-041), as DispatchCSDEvents does.
+	h.displayMu.Lock()
+	defer h.displayMu.Unlock()
+	h.setRequestedContentSize(width, height)
+	if h.csdActive {
+		h.ResizeCSD(width, height)
+	}
+	h.setWindowGeometry()
+	_ = h.flush()
+}
+
+// setRequestedContentSize records a client-chosen content size, so that
+// windowGeometry and the damage in xdgSurfaceConfigureCb use it.
+func (h *LibwaylandHandle) setRequestedContentSize(width, height int) {
+	h.configuredW = width
+	h.configuredH = height
 }
 
 // SetMinSize sets the minimum window size on the C xdg_toplevel.
