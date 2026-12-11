@@ -63,9 +63,19 @@ type darwinWindow struct {
 	// Locked cursor mode (cursorlock_macos.go, cursorlock_darwin.go). lockMu
 	// guards lock; lockRestore, the cursor position before the lock in
 	// global display coordinates, is used on the main thread only.
-	lockMu      sync.Mutex
-	lock        macCursorLock
-	lockRestore darwin.NSPoint
+	lockMu           sync.Mutex
+	lock             macCursorLock
+	lockRestoreX     float64 // cursor position before the lock, content coordinates
+	lockRestoreY     float64
+	lockRestoreValid bool
+
+	// Raw mouse motion (rawmotion_macos.go, rawmotion_darwin.go). rawMu
+	// guards raw; hidMouse, the open HID manager, is used on the main
+	// thread only, with rawMu held.
+	rawMu     sync.Mutex
+	raw       macRawMotion
+	hidMouse  *darwin.HIDMouse
+	hidWarned bool // an open failure was logged (main thread only)
 }
 
 // darwinPlatform implements Platform for macOS using Cocoa/AppKit.
@@ -324,6 +334,13 @@ func (p *darwinPlatform) WaitEvents() {
 		p.app.WaitEventsWithHandler(routingHandler)
 	}
 
+	// HID motion that no mouse NSEvent reported yet.
+	for _, w := range wins {
+		w.eventMu.Lock()
+		w.flushRawMotion()
+		w.eventMu.Unlock()
+	}
+
 	// Check for resize after all events have been processed.
 	keyWin.eventMu.Lock()
 	keyWin.checkResize()
@@ -525,8 +542,8 @@ func (dw *darwinPlatformWindow) SetCursor(cursorID int) {
 	dw.platform.setCursorImpl(cursorID)
 }
 
-// SetCursorMode supports the locked mode (1); see macCursorLock. The
-// confined mode (2) is recorded but behaves as normal.
+// SetCursorMode supports the locked (1) and confined (2) modes; see
+// macCursorLock.
 func (dw *darwinPlatformWindow) SetCursorMode(mode int) {
 	if dw.owner != nil {
 		dw.owner.setCursorMode(mode)
@@ -713,6 +730,8 @@ func (w *darwinWindow) pollEvents(app *darwin.Application) Event {
 	if app != nil {
 		app.PollEventsWithHandler(w.handleEvent)
 	}
+	// HID motion that no mouse NSEvent reported yet.
+	w.flushRawMotion()
 
 	// Check if window should close — queue once, not every call.
 	if !w.shouldClose && w.window != nil && w.window.ShouldClose() {
@@ -796,6 +815,9 @@ func (w *darwinWindow) pollEvents(app *darwin.Application) Event {
 			w.events.Push(Event{WindowID: w.id, Type: EventFocus, Focused: isKey})
 		}
 	}
+	// Keep the locked cursor on the content center if the window moved or
+	// resized.
+	w.recenterCursorLock()
 
 	// Return first queued event, or EventNone.
 	if e, ok := w.events.Pop(); ok {
@@ -810,6 +832,11 @@ func (w *darwinWindow) pollEvents(app *darwin.Application) Event {
 // Returns true to let the event be dispatched to the application.
 // Called with w.eventMu held.
 func (w *darwinWindow) handleEvent(event darwin.ID, eventType darwin.NSEventType) bool {
+	// Mouse motion in the locked and confined cursor modes.
+	if w.cursorModeMotion(event, eventType) {
+		return true
+	}
+
 	// Guard: ignore pointer/scroll events that arrive without an associated
 	// NSWindow. When the cursor is over the desktop or another app's window,
 	// [NSEvent window] is nil and locationInWindow returns screen-relative
@@ -889,9 +916,6 @@ func (w *darwinWindow) handleEvent(event darwin.ID, eventType darwin.NSEventType
 
 	// Mouse move events
 	case darwin.NSEventTypeMouseMoved:
-		if w.reportLockedMotion(event, info, y) {
-			break
-		}
 		wasInWindow := w.mouseInWindow
 		w.pointerX = info.LocationX
 		w.pointerY = y
@@ -919,9 +943,6 @@ func (w *darwinWindow) handleEvent(event darwin.ID, eventType darwin.NSEventType
 	case darwin.NSEventTypeLeftMouseDragged,
 		darwin.NSEventTypeRightMouseDragged,
 		darwin.NSEventTypeOtherMouseDragged:
-		if w.reportLockedMotion(event, info, y) {
-			break
-		}
 		w.pointerX = info.LocationX
 		w.pointerY = y
 		ev := w.createPointerEvent(gpucontext.PointerMove, gpucontext.ButtonNone, info, y)
@@ -2120,9 +2141,30 @@ func detectModifierKeyChange(keyCode uint16, flags darwin.NSEventModifierFlags) 
 }
 
 func (p *darwinPlatform) ShowOpenFileDialog(opts FileDialogOptions) ([]string, error) {
+	defer p.suspendCursorLocks()()
 	return showOpenFileDialog(opts)
 }
 
 func (p *darwinPlatform) ShowSaveFileDialog(opts FileDialogOptions) (string, error) {
+	defer p.suspendCursorLocks()()
 	return showSaveFileDialog(opts)
+}
+
+// suspendCursorLocks releases the locked or confined cursor for an app-modal
+// panel and returns the function that brings it back. Only the window that
+// owns the cursor mode is suspended: a panel opened from inside another
+// panel finds no owner and leaves the outer panel's suspension alone. It
+// takes no platform lock, since a dialog may be opened from a callback that
+// runs inside PollEvents. Main thread only, as runModal is.
+func (p *darwinPlatform) suspendCursorLocks() func() {
+	if !darwin.IsMainThread() {
+		loggerPtr.Load().Warn("gogpu: file dialog opened off the main thread; cursor mode not suspended")
+		return func() {}
+	}
+	owner := cursorModeOwner.Load()
+	if owner == nil {
+		return func() {}
+	}
+	owner.suspendCursorLock(true)
+	return func() { owner.suspendCursorLock(false) }
 }

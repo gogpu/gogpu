@@ -1756,8 +1756,11 @@ func (a *App) SetCursor(cursor gpucontext.CursorShape) {
 //   - Linux/Wayland: Stub (not yet implemented, requires pointer constraints protocol).
 //   - macOS: Locked mode (NSCursor hide + CGWarpMouseCursorPosition to the window
 //     center + CGAssociateMouseAndMouseCursorPosition). The deltas are NSEvent
-//     deltaX/deltaY, which carry the system's pointer acceleration. Confined mode
-//     is not supported and behaves as normal.
+//     deltaX/deltaY, which carry the system's pointer acceleration unless raw
+//     motion is on. The lock is released while a file dialog is open. Confined
+//     mode warps the cursor back inside the content area when a mouse event
+//     finds it outside, as SDL does: macOS has no native confinement, so a
+//     very fast move can reach outside the window for one event.
 func (a *App) SetCursorMode(mode gpucontext.CursorMode) {
 	if a.platWindow != nil {
 		a.platWindow.SetCursorMode(int(mode))
@@ -1795,10 +1798,15 @@ func (a *App) CursorMode() gpucontext.CursorMode {
 //     motion is reported. Absolute devices (remote desktop, tablets, virtual
 //     machines) report positions; their deltas are the change between two
 //     positions, in pixels.
-//   - macOS: not supported; the locked-mode deltas stay accelerated. GLFW does
-//     not support it there either: unaccelerated motion needs IOKit HID
-//     (IOHIDManager), which on macOS 10.15 and later also needs the user's
-//     Input Monitoring permission.
+//   - macOS: IOKit HID (IOHIDManager on every mouse), opened only while the
+//     window is locked and key, in device units (not divided by the backing
+//     scale). Devices that deliver no HID motion (trackpads, tablets, remote
+//     desktop) keep their accelerated deltas, decided per event. Reading the
+//     mouse this way needs the user's Input Monitoring permission on macOS
+//     10.15 and later: macOS asks the first time raw motion is engaged, and the
+//     app must be relaunched after it is granted. Without it the locked-mode
+//     deltas stay the accelerated ones, and RawMouseMotionSupported is false
+//     once the user has denied it.
 //   - Browser: not supported yet.
 func (a *App) SetRawMouseMotion(enabled bool) {
 	a.rawMouseMotion = enabled

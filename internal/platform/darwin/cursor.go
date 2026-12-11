@@ -170,3 +170,59 @@ func (w *Window) ContentCenter() NSPoint {
 		Y: frame.Origin.Y + content.Size.Height/2,
 	}
 }
+
+// ContentScreenRect returns the window's content area in Cocoa screen
+// coordinates (points, origin at the bottom-left corner of the primary
+// display). The
+// content view fills the window frame from its bottom-left corner, under the
+// title bar.
+func (w *Window) ContentScreenRect() NSRect {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.nsWindow.IsNil() || w.contentView.IsNil() {
+		return NSRect{}
+	}
+	frame := w.nsWindow.GetRect(selectors.frame)
+	content := w.contentView.GetRect(selectors.bounds)
+	return NSRect{Origin: frame.Origin, Size: content.Size}
+}
+
+// EventTimestamp returns [NSEvent timestamp]: seconds since system startup,
+// the clock of SystemUptime.
+func EventTimestamp(event ID) float64 {
+	if event.IsNil() {
+		return 0
+	}
+	return event.GetDouble(cursorSelectors().timestamp)
+}
+
+// SystemUptime returns [[NSProcessInfo processInfo] systemUptime], the clock
+// of NSEvent timestamps.
+func SystemUptime() float64 {
+	sels := cursorSelectors()
+	if sels.processInfoClass == 0 {
+		return 0
+	}
+	info := sels.processInfoClass.Send(sels.processInfo)
+	if info.IsNil() {
+		return 0
+	}
+	return info.GetDouble(sels.systemUptime)
+}
+
+// cursorSelectors returns the selectors and class used on every mouse event
+// in the locked mode, registered once.
+var cursorSelectors = sync.OnceValue(func() struct {
+	timestamp, processInfo, systemUptime SEL
+	processInfoClass                     Class
+} {
+	return struct {
+		timestamp, processInfo, systemUptime SEL
+		processInfoClass                     Class
+	}{
+		timestamp:        RegisterSelector("timestamp"),
+		processInfo:      RegisterSelector("processInfo"),
+		systemUptime:     RegisterSelector("systemUptime"),
+		processInfoClass: GetClass("NSProcessInfo"),
+	}
+})
