@@ -114,12 +114,18 @@ type RenderTarget struct {
 	// an unsubmitted frame buffer; retaining one immutable payload per draw keeps
 	// the A3 failure/lifetime guarantee while allowing one pass per contiguous run.
 	pendingTexQuadUniformWrites   []texQuadUniformWrite
+	texQuadDynOffset              [1]uint32 // reused SetBindGroup dynamic offset; wgpu copies it
 	texturedQuadPassConsumedClear bool
 
 	// Textured-quad uniform chunks are owned by this surface frame. Each draw
 	// gets a distinct dynamic-uniform slot so recording N passes into the shared
 	// encoder preserves every quad's parameters on direct-write backends too.
 	texQuadUniformChunks []texQuadUniformChunk
+	// texQuadUniformFree holds chunks from completed frames, kept for reuse
+	// so a steady frame loop creates no uniform buffers or bind groups.
+	texQuadUniformFree []texQuadUniformChunk
+	// texQuadUniformScratch stages one run of slots for a single WriteBuffer.
+	texQuadUniformScratch []byte
 
 	// Deferred clear -- eliminates separate Clear render pass.
 	// ClearColor stores the color and sets hasPendingClear=true.
@@ -706,11 +712,11 @@ func (ws *RenderTarget) CanRender() bool {
 //   - ErrSurfaceOutdated → reconfigure (swapchain stale after resize/DPI change)
 //   - ErrSurfaceLost → mark SurfaceLost (caller must recreate)
 func (ws *RenderTarget) beginFrame(platWin platform.PlatformWindow, device *wgpu.Device, adapter *wgpu.Adapter) bool {
-	// The app frame loop normally releases these in prepareLazyAcquire, but the
+	// The app frame loop normally recycles these in prepareLazyAcquire, but the
 	// exported Renderer.BeginFrame/EndFrame pair reaches beginFrame directly.
-	// Start every acquired frame with a fresh uniform arena so manual callers do
-	// not retain one chunk per frame indefinitely.
-	ws.releaseTexQuadUniformChunks()
+	// Start every acquired frame with an empty uniform arena so manual callers
+	// reuse the previous frame's chunks instead of accumulating one per frame.
+	ws.recycleTexQuadUniformChunks()
 
 	if !ws.CanRender() {
 		return false
@@ -1044,7 +1050,7 @@ func (ws *RenderTarget) setTransactionPresent(enabled bool) {
 // Uses ws.platWindow and ws.renderer.{device,adapter} — no parameters needed.
 func (ws *RenderTarget) prepareLazyAcquire() {
 	ws.discardFrameEncoder()
-	ws.releaseTexQuadUniformChunks()
+	ws.recycleTexQuadUniformChunks()
 	ws.frameStarted = false
 	ws.hasGPUWork = false
 	ws.pixelPresented = false
@@ -1143,34 +1149,11 @@ func (ws *RenderTarget) allocateTexQuadUniform(r *Renderer) (texQuadUniformAlloc
 	}
 	if len(ws.texQuadUniformChunks) == 0 ||
 		ws.texQuadUniformChunks[len(ws.texQuadUniformChunks)-1].nextSlot >= texQuadUniformChunkSlots {
-		buffer, err := r.device.CreateBuffer(&wgpu.BufferDescriptor{
-			Label: "Textured Quad Frame Uniforms",
-			Size:  uint64(stride) * uint64(texQuadUniformChunkSlots),
-			Usage: gputypes.BufferUsageUniform | gputypes.BufferUsageCopyDst,
-		})
+		chunk, err := ws.takeTexQuadUniformChunk(r, stride)
 		if err != nil {
-			return texQuadUniformAllocation{}, fmt.Errorf("gogpu: create textured quad frame uniforms: %w", err)
+			return texQuadUniformAllocation{}, err
 		}
-		bindGrp, err := r.device.CreateBindGroup(&wgpu.BindGroupDescriptor{
-			Label:  "Textured Quad Frame Uniform Bind Group",
-			Layout: r.texQuadUniformLayout,
-			Entries: []wgpu.BindGroupEntry{
-				{
-					Binding: 0,
-					Buffer:  buffer,
-					Size:    texQuadUniformSize,
-				},
-			},
-		})
-		if err != nil {
-			buffer.Release()
-			return texQuadUniformAllocation{}, fmt.Errorf("gogpu: create textured quad frame uniform bind group: %w", err)
-		}
-		ws.texQuadUniformChunks = append(ws.texQuadUniformChunks, texQuadUniformChunk{
-			buffer:  buffer,
-			bindGrp: bindGrp,
-			stride:  stride,
-		})
+		ws.texQuadUniformChunks = append(ws.texQuadUniformChunks, chunk)
 	}
 
 	chunk := &ws.texQuadUniformChunks[len(ws.texQuadUniformChunks)-1]
@@ -1183,10 +1166,60 @@ func (ws *RenderTarget) allocateTexQuadUniform(r *Renderer) (texQuadUniformAlloc
 	}, nil
 }
 
-// releaseTexQuadUniformChunks releases frame uniform resources after the
-// previous frame's submission has completed (the same boundary used for
-// composition bind groups). It is also called by RenderTarget.destroy.
+// takeTexQuadUniformChunk returns a chunk from the free list of completed
+// frames, or creates one when the list is empty.
+func (ws *RenderTarget) takeTexQuadUniformChunk(r *Renderer, stride uint32) (texQuadUniformChunk, error) {
+	if n := len(ws.texQuadUniformFree); n > 0 && ws.texQuadUniformFree[n-1].stride == stride {
+		chunk := ws.texQuadUniformFree[n-1]
+		ws.texQuadUniformFree = ws.texQuadUniformFree[:n-1]
+		return chunk, nil
+	}
+	buffer, err := r.device.CreateBuffer(&wgpu.BufferDescriptor{
+		Label: "Textured Quad Frame Uniforms",
+		Size:  uint64(stride) * uint64(texQuadUniformChunkSlots),
+		Usage: gputypes.BufferUsageUniform | gputypes.BufferUsageCopyDst,
+	})
+	if err != nil {
+		return texQuadUniformChunk{}, fmt.Errorf("gogpu: create textured quad frame uniforms: %w", err)
+	}
+	bindGrp, err := r.device.CreateBindGroup(&wgpu.BindGroupDescriptor{
+		Label:  "Textured Quad Frame Uniform Bind Group",
+		Layout: r.texQuadUniformLayout,
+		Entries: []wgpu.BindGroupEntry{
+			{
+				Binding: 0,
+				Buffer:  buffer,
+				Size:    texQuadUniformSize,
+			},
+		},
+	})
+	if err != nil {
+		buffer.Release()
+		return texQuadUniformChunk{}, fmt.Errorf("gogpu: create textured quad frame uniform bind group: %w", err)
+	}
+	return texQuadUniformChunk{buffer: buffer, bindGrp: bindGrp, stride: stride}, nil
+}
+
+// recycleTexQuadUniformChunks returns the frame's chunks to the free list at
+// a frame boundary. Reuse is safe: uniform data reaches a chunk only through
+// Queue.WriteBuffer, which is ordered on the queue timeline after the previous
+// frame's draws that read it.
+func (ws *RenderTarget) recycleTexQuadUniformChunks() {
+	for i := range ws.texQuadUniformChunks {
+		ws.texQuadUniformChunks[i].nextSlot = 0
+	}
+	ws.texQuadUniformFree = append(ws.texQuadUniformFree, ws.texQuadUniformChunks...)
+	ws.texQuadUniformChunks = ws.texQuadUniformChunks[:0]
+	ws.pendingTexQuadUniformWrites = ws.pendingTexQuadUniformWrites[:0]
+	ws.texturedQuadPassConsumedClear = false
+}
+
+// releaseTexQuadUniformChunks releases every uniform chunk, in use or free.
+// RenderTarget.destroy and the off-screen render path call it; the frame loop
+// recycles instead.
 func (ws *RenderTarget) releaseTexQuadUniformChunks() {
+	ws.texQuadUniformChunks = append(ws.texQuadUniformChunks, ws.texQuadUniformFree...)
+	ws.texQuadUniformFree = nil
 	for _, chunk := range ws.texQuadUniformChunks {
 		if chunk.bindGrp != nil {
 			chunk.bindGrp.Release()
@@ -1235,17 +1268,45 @@ func (ws *RenderTarget) endTexturedQuadPass() error {
 		return fmt.Errorf("gogpu: end textured quad render pass: %w", err)
 	}
 
-	writes := ws.pendingTexQuadUniformWrites
-	for _, write := range writes {
-		if err := ws.renderer.device.Queue().WriteBuffer(write.buffer, uint64(write.offset), write.data[:]); err != nil {
-			ws.pendingTexQuadUniformWrites = ws.pendingTexQuadUniformWrites[:0]
-			ws.abortTexturedQuadPassState()
-			ws.discardFrameEncoder()
-			return fmt.Errorf("gogpu: WriteBuffer uniform failed: %w", err)
-		}
+	if err := ws.flushTexQuadUniformWrites(); err != nil {
+		ws.pendingTexQuadUniformWrites = ws.pendingTexQuadUniformWrites[:0]
+		ws.abortTexturedQuadPassState()
+		ws.discardFrameEncoder()
+		return fmt.Errorf("gogpu: WriteBuffer uniform failed: %w", err)
 	}
 	ws.pendingTexQuadUniformWrites = ws.pendingTexQuadUniformWrites[:0]
 	ws.texturedQuadPassConsumedClear = false
+	return nil
+}
+
+// flushTexQuadUniformWrites uploads the pass's quad uniforms with one
+// WriteBuffer per run of consecutive slots in the same chunk, instead of one
+// per quad: each WriteBuffer becomes a staging copy and a barrier, so a
+// 64-quad chunk now costs one of each. The gaps between slots are padding the
+// shader never reads.
+func (ws *RenderTarget) flushTexQuadUniformWrites() error {
+	writes := ws.pendingTexQuadUniformWrites
+	queue := ws.renderer.device.Queue()
+	for start := 0; start < len(writes); {
+		end := start + 1
+		for end < len(writes) && writes[end].buffer == writes[start].buffer &&
+			writes[end].offset > writes[end-1].offset {
+			end++
+		}
+		base := writes[start].offset
+		size := int(writes[end-1].offset-base) + texQuadUniformSize
+		if cap(ws.texQuadUniformScratch) < size {
+			ws.texQuadUniformScratch = make([]byte, size)
+		}
+		buf := ws.texQuadUniformScratch[:size]
+		for i := start; i < end; i++ {
+			copy(buf[writes[i].offset-base:], writes[i].data[:])
+		}
+		if err := queue.WriteBuffer(writes[start].buffer, uint64(base), buf); err != nil {
+			return err
+		}
+		start = end
+	}
 	return nil
 }
 
@@ -1985,7 +2046,8 @@ func (r *Renderer) drawTexturedQuad(ws *RenderTarget, tex *Texture, opts DrawTex
 
 	// Set pipeline and bind groups
 	ws.texturedQuadPass.SetPipeline(r.texQuadPipeline)
-	ws.texturedQuadPass.SetBindGroup(0, uniform.bindGrp, []uint32{uniform.offset})
+	ws.texQuadDynOffset[0] = uniform.offset
+	ws.texturedQuadPass.SetBindGroup(0, uniform.bindGrp, ws.texQuadDynOffset[:])
 	ws.texturedQuadPass.SetBindGroup(1, texBindGroup, nil)
 
 	// Draw 6 vertices (2 triangles for quad)

@@ -277,3 +277,36 @@ func TestMat4String(t *testing.T) {
 		t.Error("String() returned empty string")
 	}
 }
+
+// TestMatrixMultiplicationGeneral checks Mul against the textbook triple loop
+// on non-trivial matrices, where a swapped row and column would show.
+func TestMatrixMultiplicationGeneral(t *testing.T) {
+	ref := func(m, o Mat4) Mat4 {
+		var r Mat4
+		for i := 0; i < 4; i++ {
+			for j := 0; j < 4; j++ {
+				for k := 0; k < 4; k++ {
+					r[j*4+i] += m[k*4+i] * o[j*4+k]
+				}
+			}
+		}
+		return r
+	}
+	var seq Mat4
+	for i := range seq {
+		seq[i] = float32(i+1) * 0.25
+	}
+	pairs := [][2]Mat4{
+		{seq, Translation(1, 2, 3)},
+		{Perspective(0.8, 1.7, 0.1, 100), LookAt(NewVec3(1, 2, 5), Zero3(), UnitY())},
+		{RotationAxis(NewVec3(1, 2, 3).Normalize(), 0.7), seq},
+	}
+	for n, p := range pairs {
+		got, want := p[0].Mul(p[1]), ref(p[0], p[1])
+		for i := range got {
+			if d := got[i] - want[i]; d > 1e-5 || d < -1e-5 {
+				t.Errorf("pair %d index %d: got %v, want %v", n, i, got[i], want[i])
+			}
+		}
+	}
+}
