@@ -116,7 +116,8 @@ type x11Window struct {
 	height      int
 	shouldClose bool
 	configured  bool
-	eventMu     sync.Mutex // guards window state fields (width, height, shouldClose, configured)
+	minimized   minimizedBy // which WM properties say the window is minimized
+	eventMu     sync.Mutex  // guards window state fields (width, height, shouldClose, configured, minimized)
 
 	// Event queue — ring buffer (ADR-031: fixed capacity, zero allocs, drops oldest).
 	// The ring buffer has its own internal mutex — no external lock needed for Push/Pop.
@@ -989,8 +990,10 @@ func (p *Platform) handleEvent(event Event) PlatformEvent {
 				w.width = newWidth
 				w.height = newHeight
 			}
+			// A minimized window reports 0x0; the restore reports the size.
+			minimized := w.minimized != 0
 			w.eventMu.Unlock()
-			if changed {
+			if changed && !minimized {
 				return PlatformEvent{
 					Type:   EventTypeResize,
 					Width:  newWidth,
@@ -1031,6 +1034,11 @@ func (p *Platform) handleEvent(event Event) PlatformEvent {
 		w.eventMu.Lock()
 		w.configured = true
 		w.eventMu.Unlock()
+
+	case *PropertyNotifyEvent:
+		if e.Window == w.window {
+			return p.handlePropertyNotify(w, e)
+		}
 
 	case *KeyPressEvent:
 		p.handleKeyEvent(w, e.Detail, e.State, true)
@@ -1568,10 +1576,16 @@ func (p *Platform) ShouldClose() bool {
 }
 
 // GetSize returns current window size in physical pixels (what X11 reports).
+//
+// A minimized window has no visible client area and reports 0x0 until it is
+// restored, as a minimized window does on Windows.
 func (p *Platform) GetSize() (width, height int) {
 	w := p.primary
 	w.eventMu.Lock()
 	defer w.eventMu.Unlock()
+	if w.minimized != 0 {
+		return 0, 0
+	}
 	return w.width, w.height
 }
 
@@ -2417,8 +2431,18 @@ func hitTestToMoveResizeDirection(result gpucontext.HitTestResult) (uint32, bool
 	}
 }
 
+// Minimize asks the window manager to iconify the window, as Xlib's
+// XIconifyWindow does. The window reports 0x0 once the window manager says
+// it is minimized (see handlePropertyNotify). Without a window manager
+// nothing happens.
 func (p *Platform) Minimize() {
-	// TODO: Implement using XIconifyWindow or _NET_WM_STATE
+	w := p.primary
+	if w == nil || p.conn == nil {
+		return
+	}
+	if err := p.conn.IconifyWindow(w.window, p.atoms); err != nil {
+		logger().Warn("x11: Minimize failed", "err", err)
+	}
 }
 
 func (p *Platform) Maximize() {

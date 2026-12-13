@@ -12,6 +12,7 @@ const (
 	AtomNameWMDeleteWindow          = "WM_DELETE_WINDOW"
 	AtomNameWMTakeFocus             = "WM_TAKE_FOCUS"
 	AtomNameWMState                 = "WM_STATE"
+	AtomNameWMChangeState           = "WM_CHANGE_STATE"
 	AtomNameNetWMName               = "_NET_WM_NAME"
 	AtomNameNetWMState              = "_NET_WM_STATE"
 	AtomNameNetWMStateFullscreen    = "_NET_WM_STATE_FULLSCREEN"
@@ -175,11 +176,13 @@ type StandardAtoms struct {
 	WMDeleteWindow          Atom
 	WMTakeFocus             Atom
 	WMState                 Atom
+	WMChangeState           Atom // ICCCM 4.1.4: asks the WM to iconify the window
 	NetWMName               Atom
 	NetWMState              Atom
 	NetWMStateFullscreen    Atom
 	NetWMStateMaximizedVert Atom
 	NetWMStateMaximizedHorz Atom
+	NetWMStateHidden        Atom // EWMH: the WM set it on a minimized window
 	NetWMMoveresize         Atom
 	NetWMWindowType         Atom
 	NetWMWindowTypeNormal   Atom
@@ -218,6 +221,11 @@ func (c *Connection) InternStandardAtoms() (*StandardAtoms, error) {
 		return nil, err
 	}
 
+	atoms.WMChangeState, err = c.InternAtom(AtomNameWMChangeState, false)
+	if err != nil {
+		return nil, err
+	}
+
 	atoms.NetWMName, err = c.InternAtom(AtomNameNetWMName, false)
 	if err != nil {
 		return nil, err
@@ -239,6 +247,11 @@ func (c *Connection) InternStandardAtoms() (*StandardAtoms, error) {
 	}
 
 	atoms.NetWMStateMaximizedHorz, err = c.InternAtom(AtomNameNetWMStateMaximizedHorz, false)
+	if err != nil {
+		return nil, err
+	}
+
+	atoms.NetWMStateHidden, err = c.InternAtom(AtomNameNetWMStateHidden, false)
 	if err != nil {
 		return nil, err
 	}
