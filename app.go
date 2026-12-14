@@ -1855,7 +1855,10 @@ func (a *App) CursorMode() gpucontext.CursorMode {
 //     the compositor offers that protocol.
 //   - Linux/X11: XInput2 XI_RawMotion (XInput 2.0 or later), in device units
 //     (not divided by the HiDPI scale). The pointer is still warped back to
-//     the window center, but only the raw motion is reported.
+//     the window center, but only the raw motion is reported. Absolute-axis
+//     devices such as pens and tablets are not distinguished: their raw
+//     valuators may be absolute positions rather than relative deltas, so
+//     use a relative mouse for mouse look.
 //   - Windows, macOS, Browser: not supported yet.
 func (a *App) SetRawMouseMotion(enabled bool) {
 	a.rawMouseMotion = enabled
