@@ -32,10 +32,10 @@ type floor struct {
 }
 
 var contextFloors = map[string]floor{
-	"windows/amd64/": {8, 325},
-	"linux/amd64/":   {8, 325},
-	"darwin/arm64/":  {8, 325},
-	"js/wasm/":       {8, 325},
+	"windows/amd64/": {8, 340},
+	"linux/amd64/":   {8, 340},
+	"darwin/arm64/":  {8, 340},
+	"js/wasm/":       {8, 340},
 }
 
 func floorFor(c config) (floor, error) {
