@@ -2,7 +2,8 @@ name: CI
 
 # CI Strategy:
 # - Tests run on Linux, macOS, and Windows (cross-platform GPU library)
-# - Go 1.25+ required (matches go.mod requirement)
+# - Go: the test matrix follows the newest release (stable); test-minimum tests
+#   the go.mod floor; readme-parity keeps the README requirements line in step
 # - CGO_ENABLED=0: Pure Go library, no C compiler required
 #
 # Branch Strategy (GitHub Flow):
@@ -13,7 +14,7 @@ name: CI
 env:
   CGO_ENABLED: "0"
   # Never download a newer Go behind our back: each job must run the Go it asked
-  # for, or the minimum and oldstable legs prove nothing.
+  # for, or the minimum and stable legs prove nothing.
   GOTOOLCHAIN: local
 
 on:
@@ -51,7 +52,6 @@ jobs:
         # examples/mandelbrot) are covered by neither this job nor the tests,
         # before or after this change.
         os: [ubuntu-latest, windows-latest]
-        go-version: ['1.25']
 
     steps:
     - name: Checkout code
@@ -60,7 +60,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: ${{ matrix.go-version }}
+        go-version: stable
         cache: true
 
     - name: Download dependencies
@@ -105,15 +105,17 @@ jobs:
       # (gogpu/ui#247, run 42469289570, 2026-11-08).
       fail-fast: false
       matrix:
-        # macOS is not here: its two Go versions run sequentially in the single
-        # test-macos job below. Both legs requested the same macos-latest label,
-        # yet the stable one was cancelled with zero steps five times in a row
-        # (2026-12-09) while its oldstable sibling was served every time — one
-        # runner slot removes the competing queue entry.
+        # macOS is not here: its suite runs in the single test-macos job below.
+        # Both macos-latest legs requested the same runner label, yet the stable
+        # one was cancelled with zero steps five times in a row (2026-12-09)
+        # while its oldstable sibling was served every time — one runner slot
+        # removes the competing queue entry.
         os: [ubuntu-latest, windows-latest]
-        # The two supported releases. The go.mod minimum is the test-minimum
-        # job below, which tests exactly the `go` line we promise importers.
-        go-version: [oldstable, stable]
+        # The stable alias follows the newest Go release (the support window);
+        # the go.mod minimum is the test-minimum job below, which tests exactly
+        # the `go` line we promise importers. oldstable is not wired: at a 1.27
+        # floor oldstable (1.26) cannot build the module.
+        go-version: [stable]
 
     steps:
     - name: Checkout code
@@ -159,59 +161,42 @@ jobs:
         flags: unittests
         name: codecov-gogpu
 
-  # macOS: both supported Go versions in ONE runner slot, sequentially.
-  # `macos-latest` resolved to `macos-26-arm64` on this account (job 148464588115,
-  # 2026-12-09), so the image is pinned explicitly to keep the arch the tests
-  # already prove. The two separate macOS legs requested the same label, yet the
-  # stable one was cancelled with zero steps five times in a row while its
-  # oldstable sibling was served every time; one job means one queue entry.
-  # Steps run in order, so the stable version is only tested after oldstable
-  # passes — fail-fast per step.
+  # macOS: the suite runs in ONE runner slot. `macos-latest` resolved to
+  # `macos-26-arm64` on this account (job 148464588115, 2026-12-09), so the
+  # image is pinned explicitly to keep the arch the tests already prove. The
+  # two separate macOS legs requested the same label, yet the stable one was
+  # cancelled with zero steps five times in a row while its oldstable sibling
+  # was served every time; one job means one queue entry.
   test-macos:
-    name: Test - macos-26 - Go oldstable and stable
+    name: Test - macos-26 - Go stable
     runs-on: macos-26
 
     steps:
     - name: Checkout code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-    - name: Set up Go (oldstable)
-      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-      with:
-        go-version: oldstable
-        cache: true
-
-    - name: Download dependencies
-      run: go mod download
-
-    - name: Run tests (oldstable)
-      shell: bash
-      run: go test -v -count=1 ./...
-
-    - name: Run tests with the race detector (oldstable)
-      shell: bash
-      env:
-        CGO_ENABLED: "1"
-      run: go test -race -count=1 ./...
-
-    - name: Set up Go (stable)
+    - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version: stable
         cache: true
 
-    - name: Run tests (stable)
+    - name: Download dependencies
+      run: go mod download
+
+    - name: Run tests
       shell: bash
       run: go test -v -count=1 ./...
 
-    - name: Run tests with the race detector (stable)
+    - name: Run tests with the race detector
       shell: bash
       env:
         CGO_ENABLED: "1"
       run: go test -race -count=1 ./...
 
   # The go.mod `go` line is a promise to every importer, and this machine never
-  # tests it (its toolchain is always >= go1.27.3). This job tests exactly that line.
+  # tests it (its toolchain is always >= go1.27.5). This job tests exactly that
+  # line (the floor); setup-go reads it from go.mod.
   test-minimum:
     name: Test - ubuntu-latest - Go minimum
     runs-on: ubuntu-latest
@@ -220,14 +205,11 @@ jobs:
     - name: Checkout code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-    - name: Read the go.mod minimum
-      id: gomod
-      run: echo "go=$(awk '$1 == "go" { print $2; exit }' go.mod)" >> "$GITHUB_OUTPUT"
-
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: ${{ steps.gomod.outputs.go }}
+        # The go line from go.mod itself; never a hardcoded number in the workflow.
+        go-version-file: go.mod
         cache: true
 
     - name: Go version
@@ -235,6 +217,20 @@ jobs:
 
     - name: Run tests
       run: go test -count=1 ./...
+
+  # The Go-version statement: go.mod's `go` line is the source of truth and the
+  # README carries exactly one line `**Requirements:** Go <V> or newer` — no
+  # other Go-version claim, no static Go-version badge. Fails closed.
+  readme-parity:
+    name: Requirements parity
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Check Go-version statement
+      uses: ./.github/actions/check-go-version-statement
 
   # Deterministic headless rendering against committed software fixtures.
   # Keep this separate from the broad matrix so a missing fixture or an
@@ -251,7 +247,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: '1.25'
+        go-version: stable
         cache: true
 
     - name: Download dependencies
@@ -276,7 +272,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: '1.25'
+        go-version: stable
         cache: true
 
     - name: Regenerate the goldens and compare
@@ -302,7 +298,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: '1.25'
+        go-version: stable
         cache: true
 
     # The pinned golangci-lint (version and sha256 live in the action) comes
@@ -343,7 +339,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: '1.25'
+        go-version: stable
         cache: true
 
     - name: Set up golangci-lint
@@ -428,7 +424,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: '1.25'
+        go-version: stable
         cache: true
 
     # go-mod-outdated is pinned in tools/go.mod (checksums in tools/go.sum,
@@ -525,7 +521,7 @@ jobs:
   required:
     name: Required checks
     if: always()
-    needs: [build, test, test-macos, test-minimum, golden-tests, api-golden, lint, lint-targets, vet-targets, formatting, deps]
+    needs: [build, test, test-macos, test-minimum, readme-parity, golden-tests, api-golden, lint, lint-targets, vet-targets, formatting, deps]
     runs-on: ubuntu-latest
 
     steps:

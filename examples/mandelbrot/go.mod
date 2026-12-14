@@ -1,6 +1,6 @@
 module github.com/gogpu/gogpu/examples/mandelbrot
 
-go 1.25.0
+go 1.27.0
 
 require (
 	github.com/gogpu/gg v0.52.9

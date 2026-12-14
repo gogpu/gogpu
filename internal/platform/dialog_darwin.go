@@ -100,7 +100,7 @@ func applyDialogCommon(panel darwin.ID, opts FileDialogOptions) {
 }
 
 // darwinBuildContentTypesArray builds an NSMutableArray<UTType> for setAllowedContentTypes:.
-// UTType is guaranteed available on the project's minimum macOS (12, go.mod: go 1.25).
+// UTType is guaranteed available on the project's minimum macOS (12).
 func darwinBuildContentTypesArray(filters []FileTypeFilter) darwin.ID {
 	utTypeClass := darwin.GetClass("UTType")
 	if utTypeClass == 0 {

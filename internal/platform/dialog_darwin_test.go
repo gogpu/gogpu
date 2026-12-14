@@ -52,7 +52,7 @@ func TestDarwinNSStringToGo(t *testing.T) {
 }
 
 // TestDarwinBuildContentTypesArray verifies NSArray<UTType> construction.
-// UTType is guaranteed available on the project's minimum macOS (12, go.mod: go 1.25).
+// UTType is guaranteed available on the project's minimum macOS (12).
 func TestDarwinBuildContentTypesArray(t *testing.T) {
 	t.Run("nil filters returns nil ID", func(t *testing.T) {
 		if arr := darwinBuildContentTypesArray(nil); !arr.IsNil() {
