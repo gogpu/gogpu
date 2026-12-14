@@ -6,7 +6,7 @@ Thank you for your interest in contributing to GoGPU!
 
 ## Requirements
 
-- **Go 1.25+** (required for iterators, generics, and modern features)
+- **Go** at or above the minimum in `go.mod` (see the README)
 - **golangci-lint** for code quality checks
 
 ---

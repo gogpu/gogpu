@@ -9,10 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Dependencies: naga v0.22.7 → v0.22.8.** The validator now refuses entry point arguments/results and struct
-  members without bindings (Rust parity) and enforces the `@blend_src` struct rules; the MSL change touches a
-  previously broken shape only. gogpu's own shaders (quad, blit, overlay, triangle) compile and the full suite,
-  golden image tests included, passes on the stricter validator. Its Go floor stays 1.25.
+- **Go 1.27 floor.** Requires Go 1.27 or newer (was Go 1.25). Go 1.25 is out of support since 1.27 shipped, 1.26
+  leaves the support window when 1.28 ships (~Feb 2027), and one supported version keeps the CI matrix honest.
+  `go.mod` moves to `go 1.27.0` (the `tools` module and the nested `examples/ime-check` and `examples/mandelbrot`
+  follow in the same change). CI runs the newest Go (`stable`) per OS alongside the exact `go.mod` minimum
+  (`test-minimum`) with `GOTOOLCHAIN: local`, and the README requirements line follows. PATCH-level: the public
+  interface is unchanged.
+- **Dependencies: wgpu v0.35.6 → v0.35.8, naga v0.22.7 → v0.22.9.** Two wgpu PATCH releases: v0.35.7 (Vulkan
+  `CopyTextureToTexture` copies array layers other than 0, DX12 reports `ErrDeviceLost` at submit and present,
+  the software backend releases destroyed objects, finished encoders release their usage trackers) and v0.35.8
+  (the Go 1.27 floor, the Metal, Vulkan, GLES and logging fixes, the allocation cuts). naga v0.22.8's validator
+  refuses entry point arguments/results and struct members without bindings (Rust parity) and enforces the
+  `@blend_src` struct rules; gogpu's own shaders (quad, blit, overlay, triangle) compile and the full suite,
+  golden image tests included, passes on the stricter validator. v0.35.8 also brings the Go 1.27-floor
+  dependencies: gpucontext v0.32.1 → v0.32.2, gputypes v0.9.2 → v0.9.3, go-webgpu/goffi v0.6.8 → v0.6.9,
+  webgpu v0.5.5 → v0.6.1 (indirect; the `-tags rust` binding). gogpu's public API is unchanged; goffi v0.6.9
+  also brings the opt-in `goffi_cgo_dl` Linux cgo bridge, NetBSD amd64/arm64, descriptor validation, Windows
+  `GetLastError` as errno (42 argument slots), the fakecgo spill slots, the System V scalar fast path, a
+  variadic AL fix, the arm64 layout no-allocation path and `ErrNoCgoRuntime`.
 
 ## [0.56.0] - 2026-11-26
 

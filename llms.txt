@@ -1,6 +1,6 @@
 # gogpu
 
-> gogpu is the application framework of the GoGPU ecosystem: windows, input, the event loop, presentation and platform integration for GPU applications in Go. It creates the WebGPU device through gogpu/wgpu and shares it with other packages (gg for 2D, ui for widgets, g3d for 3D) through gpucontext.DeviceProvider. Graphics APIs: Vulkan, DirectX 12, Metal, OpenGL ES and a CPU software backend, chosen at runtime or with GOGPU_GRAPHICS_API. Platforms: Windows (Win32), Linux (X11 and Wayland), macOS (Cocoa) and the browser (WASM, WebGPU). Pure Go by default (CGO_ENABLED=0); an optional -tags rust build uses wgpu-native. Requires Go 1.25+. Pre-1.0: the API may change before v1.0.
+> gogpu is the application framework of the GoGPU ecosystem: windows, input, the event loop, presentation and platform integration for GPU applications in Go. It creates the WebGPU device through gogpu/wgpu and shares it with other packages (gg for 2D, ui for widgets, g3d for 3D) through gpucontext.DeviceProvider. Graphics APIs: Vulkan, DirectX 12, Metal, OpenGL ES and a CPU software backend, chosen at runtime or with GOGPU_GRAPHICS_API. Platforms: Windows (Win32), Linux (X11 and Wayland), macOS (Cocoa) and the browser (WASM, WebGPU). Pure Go by default (CGO_ENABLED=0); an optional -tags rust build uses wgpu-native. Pre-1.0: the API may change before v1.0.
 
 Quick start:
 

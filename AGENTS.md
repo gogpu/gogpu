@@ -146,7 +146,7 @@ GOGPU_GRAPHICS_API=software ./myapp   # CPU software renderer
 
 ## Key Conventions
 
-- **Go 1.25+** required
+- **Go** at or above the minimum in `go.mod` (see the README)
 - **Zero CGO** — no C compiler needed, pure `go build`
 - **Config builder pattern**: `gogpu.DefaultConfig().WithTitle("...").WithSize(800, 600)`
 - **GPU backend selection**: build tags (`-tags rust` for Rust FFI, `GOOS=js GOARCH=wasm` for browser) or env var
