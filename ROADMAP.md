@@ -25,9 +25,17 @@ Our goal is to become the **reference graphics ecosystem** for Go — comparable
 
 ---
 
-## Current State: v0.56.0
+## Current State: v0.56.1
 
 ✅ **Production-ready** with full feature set:
+- **Go 1.27 floor + wgpu v0.35.9** — `go.mod` at `go 1.27.0` (Go 1.25 is out of support); deps wgpu v0.35.9 (naga v0.22.9), gpucontext v0.32.2, gputypes v0.9.3, goffi v0.6.9; CI runs the newest Go (`stable`), the `go.mod` minimum, and the README parity check
+- **Raw mouse motion in locked mode** (#618, @cssbruno) — `App.SetRawMouseMotion(true)`: unaccelerated deltas on X11 (XInput2 `XI_RawMotion`) and Wayland (`zwp_relative_pointer_v1` `dx_unaccel`); off by default; Windows/macOS follow in #620
+- **OS file-drag enter/move/leave** (#506, @sogonov) — `App.OnDragEnter`, `OnDragMove`, `OnDragLeave` on all desktop platforms
+- **Wayland layer surfaces** (#507, @darkliquid) — `Config.WithLayerShell` (`zwlr_layer_shell_v1`): panels, overlays, wallpapers, launchers
+- **`Config.StartHidden`** (#573, @janearc) — start the window without taking focus on every platform
+- **Window state and input fixes** — X11 `Minimize` (ICCCM iconify) and 0x0 for a minimized window on X11 (#619, @cssbruno), Windows (#601, @dvoyni) and the Vulkan surface (#596, @dvoyni); macOS Command shortcuts no longer type their letter (#617, @janearc); Wayland `RequestSize` sets the window geometry (#609) and the continuous loop waits for the frame gate (#613); `RenderToImage` from `OnDraw` (#615) — all @cssbruno
+- **`App.StartAnimation` before `Run`** no longer panics, README example corrected (#621, fixed in #627); **X11 cursor lock at a fractional scale** computes its delta in physical pixels (#623, fixed in #628)
+- **CI gates** — the public API golden is regenerated and diff-checked on every PR (#624); `go vet` is clean on every build target with a `Vet - all build targets` job (#625)
 - **GPU loss reaches the app** — `OnSurfaceLost` (transient, gogpu recreates the surface) and `OnDeviceLost` (terminal, `Run` returns the error); three failed recreates escalate; per-backend coverage documented
 - **Stable error identity** — one sentinel block in `errors.go`, wrapped end to end (`ErrNotInitialized`, `ErrNoGPU`, `ErrSurfaceLost`, `ErrDeviceLost`); three sentinels that nothing could return were removed (breaking, pre-1.0)
 - **Linux dead keys and Compose** (#562, @dvoyni) — X11 and Wayland run text input through libxkbcommon's compose table for the active locale
@@ -100,6 +108,7 @@ Our goal is to become the **reference graphics ecosystem** for Go — comparable
 
 | Version | Date | Key Changes |
 |---------|------|-------------|
+| **v0.56.1** | 2026-12-15 | **Go 1.27 floor + wgpu v0.35.9** (naga v0.22.9, gpucontext v0.32.2, gputypes v0.9.3, goffi v0.6.9). Raw mouse motion in locked mode on X11/Wayland (#618 @cssbruno); OS file-drag enter/move/leave (#506 @sogonov); Wayland layer surfaces (#507 @darkliquid); `Config.StartHidden` (#573 @janearc). Fixed: X11 `Minimize` + 0x0, Windows 0x0 and Vulkan surface for minimized windows (#619, #601, #596), macOS Command shortcuts typing their letter (#617 @janearc), Wayland `RequestSize` geometry (#609) and continuous-mode spin (#613), `RenderToImage` from `OnDraw` (#615), `StartAnimation` before `Run` (#621), X11 cursor lock at fractional scale (#623). CI: API golden and vet-all-targets gates. |
 | **v0.56.0** | 2026-11-26 | **GPU loss callbacks + error identity** — `OnSurfaceLost`/`OnDeviceLost`, `Run` returns the device-loss error; one root sentinel block, identity wired end to end. **Breaking**: `ErrWindowClosed`, `ErrPlatformNotSupported`, `ErrNotImplemented` removed (nothing could return them). Linux dead keys/Compose (#562 @dvoyni). Fixes: macOS Zoom deadlock (#559), Wayland wheel notch (#563), Wayland second window (#564), Windows window class lifetime (#586). deps gpucontext v0.32.1, wgpu v0.35.6. |
 | **v0.55.0** | 2026-11-23 | **IME on Windows and macOS** (#560 @lkmavi; Windows backend based on #462 @besmpl; Linux to follow #331). **Breaking**: legacy backend/provider API removed (#458) with migration. Textured quads share the frame encoder (#461). Fixes: pre-1607 Windows startup (#472), Wayland input stall (ui#240), `EventSource.OnResize`. deps wgpu v0.35.5, gputypes v0.9.2, naga v0.22.7. |
 | **v0.54.1** | 2026-11-08 | **Fix release**: Windows fullscreen at startup (#508), Windows keys by physical position (#520), Wayland CSD teardown (#518), macOS fullscreen deadlock (#522) and cursor unhide (#523), panic stacks across the thread boundary (#494), FFI pointer pinning, software identity present. deps wgpu v0.34.9, naga v0.21.4, goffi v0.6.8, gputypes v0.8.2. |
@@ -290,13 +299,13 @@ Surface-based lifecycle for desktop + mobile + web + headless. Replaces "primary
 
 | Component | Version | Description |
 |-----------|---------|-------------|
-| **gogpu/gogpu** | v0.56.0 | GPU application framework, windowing, multi-window, damage-aware present |
-| **gogpu/wgpu** | v0.35.6 | Pure Go WebGPU (Vulkan, Metal, DX12, GLES, Software) |
-| **gogpu/naga** | v0.22.7 | Shader compiler (WGSL → SPIR-V/MSL/GLSL/HLSL/DXIL) |
+| **gogpu/gogpu** | v0.56.1 | GPU application framework, windowing, multi-window, damage-aware present |
+| **gogpu/wgpu** | v0.35.9 | Pure Go WebGPU (Vulkan, Metal, DX12, GLES, Software) |
+| **gogpu/naga** | v0.22.9 | Shader compiler (WGSL → SPIR-V/MSL/GLSL/HLSL/DXIL) |
 | **gogpu/gg** | v0.52.5 | 2D graphics with GPU acceleration, Vello compute, scene renderer |
 | **gogpu/ui** | v0.1.54 | GUI toolkit: 22+ widgets, 4 themes, offscreen renderer |
-| **gogpu/gpucontext** | v0.32.0 | Shared interfaces (DeviceProvider, TextureView, TextureRegionUpdater) |
-| **gogpu/gputypes** | v0.9.2 | WebGPU type definitions (zero value = spec default) |
+| **gogpu/gpucontext** | v0.32.2 | Shared interfaces (DeviceProvider, TextureView, TextureRegionUpdater) |
+| **gogpu/gputypes** | v0.9.3 | WebGPU type definitions (zero value = spec default) |
 | **gogpu/compose** | design | Multi-process composition library |
 | **gogpu/g3d** | v0.1.11 | 3D rendering (scene graph, PBR Blinn-Phong, forward renderer, 5 backends) |
 | **gogpu/gg-pdf** | v0.1.0 | PDF export |

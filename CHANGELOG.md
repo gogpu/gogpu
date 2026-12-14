@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.56.1] - 2026-12-15
+
+### Added
+
+- **OS file-drag enter, move and leave events** (#506, by @sogonov). `App.OnDragEnter`, `App.OnDragMove` and
+  `App.OnDragLeave` deliver the drag in progress that the platform layers already reported (macOS `draggingEntered:` /
+  `draggingUpdated:` / `draggingExited:`, X11 XdndEnter / XdndPosition / XdndLeave, Wayland `wl_data_device`
+  enter / motion / leave); before, only the drop reached the application, so it could not show where the drop
+  would land.
+- **Wayland layer surfaces (`zwlr_layer_shell_v1`)** (#507, by @darkliquid). `Config.WithLayerShell` asks for a
+  layer surface instead of an ordinary window — panels, overlays, wallpapers, launchers: namespace, layer,
+  anchor and zone sizes, runtime keyboard interactivity and input region, with the `layer_shell` example.
+  Surface proxies are cleaned up on shutdown.
+- **`Config.StartHidden`** (#573, by @janearc). The primary window starts hidden on every platform: macOS takes
+  the Accessory activation policy and does not activate, Windows and X11 create it unmapped, Wayland shows it on
+  its first presented buffer, browsers are unchanged. The window is shown later as usual.
+- **Raw (unaccelerated) mouse motion in locked cursor mode** (#618, by @cssbruno). `App.SetRawMouseMotion(true)`
+  makes `PointerMove` `DeltaX`/`DeltaY` in locked mode the device's own motion, before the OS pointer-acceleration
+  curve; `RawMouseMotion()` reports the request and `RawMouseMotionSupported()` whether the window can deliver
+  it. Off by default. Linux: X11 through XInput2 `XI_RawMotion` (device units, not divided by the HiDPI scale)
+  and Wayland through `zwp_relative_pointer_v1` `dx_unaccel`. Windows and macOS are not supported in this
+  release. On X11 absolute-axis devices such as pens and tablets are not distinguished: their raw valuators may
+  be absolute positions rather than relative deltas, so use a relative mouse for mouse look.
+
 ### Changed
 
 - **Go 1.27 floor.** Requires Go 1.27 or newer (was Go 1.25). Go 1.25 is out of support since 1.27 shipped, 1.26
@@ -15,18 +39,81 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   follow in the same change). CI runs the newest Go (`stable`) per OS alongside the exact `go.mod` minimum
   (`test-minimum`) with `GOTOOLCHAIN: local`, and the README requirements line follows. PATCH-level: the public
   interface is unchanged.
-- **Dependencies: wgpu v0.35.6 → v0.35.8, naga v0.22.7 → v0.22.9.** Two wgpu PATCH releases: v0.35.7 (Vulkan
+- **Dependencies: wgpu v0.35.6 → v0.35.9, naga v0.22.7 → v0.22.9.** Three wgpu PATCH releases: v0.35.7 (Vulkan
   `CopyTextureToTexture` copies array layers other than 0, DX12 reports `ErrDeviceLost` at submit and present,
-  the software backend releases destroyed objects, finished encoders release their usage trackers) and v0.35.8
-  (the Go 1.27 floor, the Metal, Vulkan, GLES and logging fixes, the allocation cuts). naga v0.22.8's validator
-  refuses entry point arguments/results and struct members without bindings (Rust parity) and enforces the
-  `@blend_src` struct rules; gogpu's own shaders (quad, blit, overlay, triangle) compile and the full suite,
-  golden image tests included, passes on the stricter validator. v0.35.8 also brings the Go 1.27-floor
-  dependencies: gpucontext v0.32.1 → v0.32.2, gputypes v0.9.2 → v0.9.3, go-webgpu/goffi v0.6.8 → v0.6.9,
-  webgpu v0.5.5 → v0.6.1 (indirect; the `-tags rust` binding). gogpu's public API is unchanged; goffi v0.6.9
-  also brings the opt-in `goffi_cgo_dl` Linux cgo bridge, NetBSD amd64/arm64, descriptor validation, Windows
-  `GetLastError` as errno (42 argument slots), the fakecgo spill slots, the System V scalar fast path, a
-  variadic AL fix, the arm64 layout no-allocation path and `ErrNoCgoRuntime`.
+  the software backend releases destroyed objects, finished encoders release their usage trackers), v0.35.8
+  (the Go 1.27 floor, the Metal, Vulkan, GLES and logging fixes, the allocation cuts) and v0.35.9 (DX12: a
+  `Queue.WriteTexture` in a pending-writes batch could be silently dropped when its staging offset was not a
+  multiple of 512; texture writes now stage at the backend's copy-offset alignment — #510, by @samyfodil). naga
+  v0.22.8's validator refuses entry point arguments/results and struct members without bindings (Rust parity)
+  and enforces the `@blend_src` struct rules; gogpu's own shaders (quad, blit, overlay, triangle) compile and
+  the full suite, golden image tests included, passes on the stricter validator. v0.35.8 also brings the
+  Go 1.27-floor dependencies: gpucontext v0.32.1 → v0.32.2, gputypes v0.9.2 → v0.9.3, go-webgpu/goffi v0.6.8 →
+  v0.6.9, webgpu v0.5.5 → v0.6.1 (indirect; the `-tags rust` binding). gogpu's public API is unchanged; goffi
+  v0.6.9 also brings the opt-in `goffi_cgo_dl` Linux cgo bridge, NetBSD amd64/arm64, descriptor validation,
+  Windows `GetLastError` as errno (42 argument slots), the fakecgo spill slots, the System V scalar fast path,
+  a variadic AL fix, the arm64 layout no-allocation path and `ErrNoCgoRuntime`.
+- **Public API golden enforced on every PR** (#624). The signature-level golden is regenerated to the current
+  public surface (340 identifiers; the layer-shell API from #507 and the drag events from #506 included); a new
+  `API Golden` job regenerates the four contexts on every PR and fails on any diff, so an intended API change
+  must carry its regenerated files and an unintended one cannot slip in.
+- **`go vet` clean on every build target, gated by a `Vet - all build targets` CI job** (#625). The 44 Windows
+  and 6 darwin `unsafe.Pointer` findings are gone: COM callbacks, interface pointers and out-parameters are
+  `unsafe.Pointer`, one documented bridge covers the Win32 addresses (`GlobalLock`/`GlobalAlloc`, window-proc
+  messages), and darwin's `ID.SendPointer` writes the `UTF8String` result straight into an `unsafe.Pointer`.
+  The new job runs `go vet` for linux, windows, darwin and js/wasm and sits in the Required checks gate.
+
+### Performance
+
+- **Frame-loop allocation and lock cuts** (#611, by @cssbruno). Textured-quad uniform chunks and bind groups are
+  reused through a per-`RenderTarget` free list instead of created and released every frame; the per-draw
+  escapes in `endTexturedQuadPass` and in the bind-group offsets are removed; `Mat4.Mul` is unrolled; the
+  keyboard and mouse input state is lock-free (atomic bitsets and packed atomics, same public API and per-frame
+  semantics, including scroll not lost across a frame boundary).
+
+### Fixed
+
+- **macOS: Command shortcuts no longer type their letter** (#617, by @janearc). With IME off, `keyDown` queued an
+  `EventChar` for printable characters whatever the modifiers, so Cmd+O also typed "o" into the focused field.
+  `dispatchCharacters` now returns when Command is held; Option still types (international layouts make
+  characters with it) and the key event is unchanged.
+- **Wayland: `App.RequestSize` sets the window geometry** (#609, by @cssbruno; fixes #608). The new size was
+  stored and drawn at, but the window geometry stayed at the last configure's size, so the compositor kept the
+  old size and sent it back with its next configure (a focus change or minimize on KWin). `RequestSize` now
+  sends `xdg_surface.set_window_geometry` (and resizes the CSD decorations), double-buffered with the next
+  commit.
+- **Wayland: the main loop waits for the frame gate instead of spinning in continuous mode** (#613, by
+  @cssbruno; fixes #612). With `ContinuousRender` on Wayland, `runFrame` skipped `OnDraw` while the frame
+  callback was pending but did not block either, so it spun through `PollEvents`, `OnUpdate` and the idle work.
+  It now blocks in `waitForFrameGate`, processing the events that arrive until the gate opens.
+- **`RenderToImage` called from `OnDraw` draws off-screen and returns the image** (#615, by @cssbruno; fixes
+  #614). It swapped only `Renderer.primary` to its synthetic target while draw calls resolve their target
+  through `activeSurface` (`currentSurface`, the window inside `OnDraw`), so the image came back all zero.
+  `currentSurface` now points at the synthetic target for the duration and is restored afterwards.
+- **X11: `Minimize` iconifies the window, and a minimized window reports 0x0** (#619, by @cssbruno). `Minimize`
+  sends what Xlib's `XIconifyWindow` sends (ICCCM 4.1.4): a `WM_CHANGE_STATE` `ClientMessage` with
+  `IconicState` to the root window. A window minimized by the WM or by the app reports 0x0 from `Size` and
+  `PhysicalSize` (via `_NET_WM_STATE_HIDDEN` and `WM_STATE`), so the frame loop stops drawing it, as on Windows
+  and Wayland.
+- **Vulkan: minimizing a window no longer loses its surface** (#596, by @dvoyni). The surface could see the zero
+  extent before the pump read the minimize. The failed reconfigure logged `reconfigure after outdated failed`,
+  marked the surface lost and fired `OnSurfaceLost`, and three minimizes in a row ended `Run` with
+  `ErrDeviceLost`. The surface now waits unconfigured and is configured again on the first frame after the
+  restore.
+- **Windows: a minimized window reports 0x0** (#601, by @dvoyni). `Size`, `PhysicalSize` and `OnResize` now
+  report 0x0 while a window is minimized, and its size again once restored. Before, a minimized window kept its
+  last size, so a frame loop could not tell it was minimized and kept acquiring frames.
+- **`App.StartAnimation` is safe before `Run`; the README example is corrected** (#621, reported by @cssbruno;
+  fixed in #627). `StartAnimation` dereferenced a nil controller before `Run`, because the controller was
+  created in `startRunLoop`; it is now a zero-value-usable value on `App`, so `StartAnimation`/`Stop` work right
+  after `NewApp` and a token started before `Run` stays active from the first frame. The README "Event-Driven
+  Rendering" example now shows the `OnUpdate` + `RequestRedraw` pairing animation mode requires and states the
+  real contract: while a token is alive the loop ticks `OnUpdate` at VSync rate and draws on `RequestRedraw`.
+- **X11: cursor lock at a fractional scale no longer feeds itself** (#623, reported by @cssbruno; fixed in
+  #628). In locked mode the pointer position was converted to logical DIP before subtracting the physical-pixel
+  center; at 150% the warp-back event arrived shifted by the scale and produced a non-zero delta, so a
+  stationary mouse kept turning the view. The delta is now computed in physical pixels and only the resulting
+  displacement is converted to logical units.
 
 ## [0.56.0] - 2026-11-26
 
