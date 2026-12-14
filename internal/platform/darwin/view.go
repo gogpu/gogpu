@@ -637,7 +637,7 @@ func nsStringToGoString(nsStr ID) string {
 	initSelectors()
 
 	utf8Ptr := NSStringUTF8Ptr(nsStr)
-	if utf8Ptr == 0 {
+	if utf8Ptr == nil {
 		return ""
 	}
 
@@ -647,7 +647,7 @@ func nsStringToGoString(nsStr ID) string {
 	}
 
 	// Read UTF-8 bytes. length is character count; UTF-8 may use up to 4 bytes per char.
-	data := unsafe.Slice((*byte)(unsafe.Pointer(utf8Ptr)), length*4) //nolint:govet // ObjC UTF8String pointer, bounded by NSString length
+	data := unsafe.Slice((*byte)(utf8Ptr), length*4)
 
 	// Find actual end of the C string (null terminator).
 	end := 0

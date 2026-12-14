@@ -386,6 +386,42 @@ func (id ID) Send(sel SEL) ID {
 	return ret
 }
 
+// SendPointer sends a message whose result is a pointer and returns it. Use it
+// for selectors like -[NSString UTF8String]: the FFI call writes the pointer
+// straight into an unsafe.Pointer, so the address never travels as a uintptr.
+func (id ID) SendPointer(sel SEL) unsafe.Pointer {
+	if id == 0 || sel == 0 {
+		return nil
+	}
+	if err := initRuntime(); err != nil {
+		return nil
+	}
+	initSelectors()
+
+	var result unsafe.Pointer
+	argBox := &struct {
+		self uintptr
+		cmd  uintptr
+	}{
+		self: uintptr(id),
+		cmd:  uintptr(sel),
+	}
+
+	err := objcCallLocked(
+		objcRT.cifVoidPtr,
+		objcRT.objcMsgSend,
+		unsafe.Pointer(&result),
+		[]unsafe.Pointer{
+			unsafe.Pointer(&argBox.self),
+			unsafe.Pointer(&argBox.cmd),
+		},
+	)
+	if err != nil {
+		return nil
+	}
+	return result
+}
+
 func objcCallLocked(cif *types.CallInterface, fn unsafe.Pointer, rvalue unsafe.Pointer, avalue []unsafe.Pointer) error {
 	_, err := ffi.CallFunction(cif, fn, rvalue, avalue)
 	return err

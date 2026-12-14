@@ -1036,7 +1036,7 @@ func (w *darwinWindow) dispatchCharFromEvent(event darwin.ID) {
 
 	// Get UTF-8 C string pointer
 	utf8Ptr := darwin.NSStringUTF8Ptr(nsstr)
-	if utf8Ptr == 0 {
+	if utf8Ptr == nil {
 		return
 	}
 
@@ -1047,7 +1047,7 @@ func (w *darwinWindow) dispatchCharFromEvent(event darwin.ID) {
 	}
 
 	// Convert to Go byte slice (safe: pointer valid within this autorelease pool scope)
-	data := unsafe.Slice((*byte)(unsafe.Pointer(utf8Ptr)), length*4) //nolint:govet // ObjC UTF8String pointer, bounded by NSString length
+	data := unsafe.Slice((*byte)(utf8Ptr), length*4)
 	w.dispatchCharacters(data)
 }
 
@@ -1545,7 +1545,7 @@ func (p *darwinPlatform) ClipboardRead() (string, error) {
 
 	// Convert NSString to Go string
 	utf8Ptr := darwin.NSStringUTF8Ptr(nsstr)
-	if utf8Ptr == 0 {
+	if utf8Ptr == nil {
 		return "", nil
 	}
 
@@ -1555,7 +1555,7 @@ func (p *darwinPlatform) ClipboardRead() (string, error) {
 	}
 
 	// Read UTF-8 bytes (length is character count; UTF-8 may use up to 4 bytes per char)
-	data := unsafe.Slice((*byte)(unsafe.Pointer(utf8Ptr)), length*4) //nolint:govet // ObjC UTF8String pointer, bounded by NSString length
+	data := unsafe.Slice((*byte)(utf8Ptr), length*4)
 
 	// Find actual end of the C string
 	end := 0
@@ -1620,7 +1620,7 @@ func (p *darwinPlatform) DarkMode() bool {
 
 	// Get the UTF-8 string from the appearance name
 	utf8Ptr := darwin.NSStringUTF8Ptr(nameID)
-	if utf8Ptr == 0 {
+	if utf8Ptr == nil {
 		return false
 	}
 
@@ -1629,7 +1629,7 @@ func (p *darwinPlatform) DarkMode() bool {
 		return false
 	}
 
-	data := unsafe.Slice((*byte)(unsafe.Pointer(utf8Ptr)), length*4) //nolint:govet // ObjC UTF8String pointer, bounded by NSString length
+	data := unsafe.Slice((*byte)(utf8Ptr), length*4)
 
 	// Find actual string end
 	end := 0
