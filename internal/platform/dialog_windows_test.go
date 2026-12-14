@@ -66,7 +66,10 @@ func TestDlgBuildFilterSpec(t *testing.T) {
 }
 
 func TestComVtblReadsFirstWord(t *testing.T) {
-	vtbl := [4]uintptr{0x1111, 0x2222, 0x3333, 0x4444}
+	// The full 64-entry array: comVtbl converts the vtable pointer to
+	// *[64]uintptr, and checkptr under -race rejects that when the backing
+	// allocation is smaller. Real COM vtables live in GlobalAlloc'd memory.
+	vtbl := [64]uintptr{2: 0x3333, 3: 0x4444}
 	obj := struct{ vtbl unsafe.Pointer }{vtbl: unsafe.Pointer(&vtbl[0])}
 	got := comVtbl(unsafe.Pointer(&obj))
 	if got[2] != 0x3333 || got[3] != 0x4444 {
