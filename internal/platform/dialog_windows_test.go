@@ -2,7 +2,10 @@
 
 package platform
 
-import "testing"
+import (
+	"testing"
+	"unsafe"
+)
 
 func TestDlgBuildFilterSpec(t *testing.T) {
 	tests := []struct {
@@ -60,4 +63,20 @@ func TestDlgBuildFilterSpec(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestComVtblReadsFirstWord(t *testing.T) {
+	vtbl := [4]uintptr{0x1111, 0x2222, 0x3333, 0x4444}
+	obj := struct{ vtbl unsafe.Pointer }{vtbl: unsafe.Pointer(&vtbl[0])}
+	got := comVtbl(unsafe.Pointer(&obj))
+	if got[2] != 0x3333 || got[3] != 0x4444 {
+		t.Fatalf("comVtbl = %#v, want the vtable words", got[:4])
+	}
+}
+
+func TestComNilObject(t *testing.T) {
+	if p := shellItemPath(nil); p != "" {
+		t.Fatalf("shellItemPath(nil) = %q, want empty", p)
+	}
+	comRelease(nil) // a nil interface pointer must not reach Release
 }

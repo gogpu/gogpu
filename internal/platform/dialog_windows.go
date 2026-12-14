@@ -97,7 +97,7 @@ func showOpenFileDialog(hwnd uintptr, opts FileDialogOptions) ([]string, error) 
 		defer procCoUninitialize.Call()
 	}
 
-	var dialog uintptr
+	var dialog unsafe.Pointer
 	hr, _, _ = procCoCreateInstance.Call(
 		uintptr(unsafe.Pointer(&clsidFileOpenDialog)),
 		0,
@@ -112,7 +112,7 @@ func showOpenFileDialog(hwnd uintptr, opts FileDialogOptions) ([]string, error) 
 
 	setDlgCommonOptions(dialog, hwnd, opts, true)
 
-	hr, _, _ = syscall.SyscallN(comVtbl(dialog)[vtblDlgShow], dialog, hwnd)
+	hr, _, _ = syscall.SyscallN(comVtbl(dialog)[vtblDlgShow], uintptr(dialog), hwnd)
 	if hr == hresultCancelled {
 		return nil, nil
 	}
@@ -120,23 +120,23 @@ func showOpenFileDialog(hwnd uintptr, opts FileDialogOptions) ([]string, error) 
 		return nil, fmt.Errorf("file dialog: Show failed (0x%08X)", uint32(hr))
 	}
 
-	var results uintptr
-	hr, _, _ = syscall.SyscallN(comVtbl(dialog)[vtblOpenDlgGetResults], dialog, uintptr(unsafe.Pointer(&results)))
+	var results unsafe.Pointer
+	hr, _, _ = syscall.SyscallN(comVtbl(dialog)[vtblOpenDlgGetResults], uintptr(dialog), uintptr(unsafe.Pointer(&results)))
 	if hr != comSOK {
 		return nil, fmt.Errorf("file dialog: GetResults failed (0x%08X)", uint32(hr))
 	}
 	defer comRelease(results)
 
 	var count uint32
-	hr, _, _ = syscall.SyscallN(comVtbl(results)[vtblSIAGetCount], results, uintptr(unsafe.Pointer(&count)))
+	hr, _, _ = syscall.SyscallN(comVtbl(results)[vtblSIAGetCount], uintptr(results), uintptr(unsafe.Pointer(&count)))
 	if hr != comSOK {
 		return nil, fmt.Errorf("file dialog: GetCount failed (0x%08X)", uint32(hr))
 	}
 
 	paths := make([]string, 0, int(count))
 	for i := uint32(0); i < count; i++ {
-		var item uintptr
-		hr, _, _ = syscall.SyscallN(comVtbl(results)[vtblSIAGetItemAt], results, uintptr(i), uintptr(unsafe.Pointer(&item)))
+		var item unsafe.Pointer
+		hr, _, _ = syscall.SyscallN(comVtbl(results)[vtblSIAGetItemAt], uintptr(results), uintptr(i), uintptr(unsafe.Pointer(&item)))
 		if hr != comSOK {
 			continue
 		}
@@ -154,7 +154,7 @@ func showSaveFileDialog(hwnd uintptr, opts FileDialogOptions) (string, error) {
 		defer procCoUninitialize.Call()
 	}
 
-	var dialog uintptr
+	var dialog unsafe.Pointer
 	hr, _, _ = procCoCreateInstance.Call(
 		uintptr(unsafe.Pointer(&clsidFileSaveDialog)),
 		0,
@@ -172,11 +172,11 @@ func showSaveFileDialog(hwnd uintptr, opts FileDialogOptions) (string, error) {
 	if opts.DefaultFilename != "" {
 		nameW, err := windows.UTF16PtrFromString(opts.DefaultFilename)
 		if err == nil {
-			syscall.SyscallN(comVtbl(dialog)[vtblDlgSetFileName], dialog, uintptr(unsafe.Pointer(nameW)))
+			syscall.SyscallN(comVtbl(dialog)[vtblDlgSetFileName], uintptr(dialog), uintptr(unsafe.Pointer(nameW)))
 		}
 	}
 
-	hr, _, _ = syscall.SyscallN(comVtbl(dialog)[vtblDlgShow], dialog, hwnd)
+	hr, _, _ = syscall.SyscallN(comVtbl(dialog)[vtblDlgShow], uintptr(dialog), hwnd)
 	if hr == hresultCancelled {
 		return "", nil
 	}
@@ -184,8 +184,8 @@ func showSaveFileDialog(hwnd uintptr, opts FileDialogOptions) (string, error) {
 		return "", fmt.Errorf("file dialog: Show failed (0x%08X)", uint32(hr))
 	}
 
-	var item uintptr
-	hr, _, _ = syscall.SyscallN(comVtbl(dialog)[vtblDlgGetResult], dialog, uintptr(unsafe.Pointer(&item)))
+	var item unsafe.Pointer
+	hr, _, _ = syscall.SyscallN(comVtbl(dialog)[vtblDlgGetResult], uintptr(dialog), uintptr(unsafe.Pointer(&item)))
 	if hr != comSOK {
 		return "", fmt.Errorf("file dialog: GetResult failed (0x%08X)", uint32(hr))
 	}
@@ -196,18 +196,18 @@ func showSaveFileDialog(hwnd uintptr, opts FileDialogOptions) (string, error) {
 
 // setDlgCommonOptions applies title, folder, option flags, and file type filters.
 // isOpen must be true for IFileOpenDialog (Multiple selection is open-only).
-func setDlgCommonOptions(dialog, hwnd uintptr, opts FileDialogOptions, isOpen bool) {
+func setDlgCommonOptions(dialog unsafe.Pointer, hwnd uintptr, opts FileDialogOptions, isOpen bool) {
 	_ = hwnd // reserved for future per-window modality
 
 	if opts.Title != "" {
 		titleW, err := windows.UTF16PtrFromString(opts.Title)
 		if err == nil {
-			syscall.SyscallN(comVtbl(dialog)[vtblDlgSetTitle], dialog, uintptr(unsafe.Pointer(titleW)))
+			syscall.SyscallN(comVtbl(dialog)[vtblDlgSetTitle], uintptr(dialog), uintptr(unsafe.Pointer(titleW)))
 		}
 	}
 
 	var flags uint32
-	syscall.SyscallN(comVtbl(dialog)[vtblDlgGetOptions], dialog, uintptr(unsafe.Pointer(&flags)))
+	syscall.SyscallN(comVtbl(dialog)[vtblDlgGetOptions], uintptr(dialog), uintptr(unsafe.Pointer(&flags)))
 	flags |= fosForceFilesystem
 	if opts.Directory {
 		flags |= fosPickFolders
@@ -215,20 +215,20 @@ func setDlgCommonOptions(dialog, hwnd uintptr, opts FileDialogOptions, isOpen bo
 	if isOpen && opts.Multiple {
 		flags |= fosAllowMultiselect
 	}
-	syscall.SyscallN(comVtbl(dialog)[vtblDlgSetOptions], dialog, uintptr(flags))
+	syscall.SyscallN(comVtbl(dialog)[vtblDlgSetOptions], uintptr(dialog), uintptr(flags))
 
 	if opts.InitialDirectory != "" {
 		pathW, err := windows.UTF16PtrFromString(opts.InitialDirectory)
 		if err == nil {
-			var si uintptr
+			var si unsafe.Pointer
 			hr, _, _ := procSHCreateItemFromParsingName.Call(
 				uintptr(unsafe.Pointer(pathW)),
 				0,
 				uintptr(unsafe.Pointer(&iidIShellItem)),
 				uintptr(unsafe.Pointer(&si)),
 			)
-			if hr == comSOK && si != 0 {
-				syscall.SyscallN(comVtbl(dialog)[vtblDlgSetFolder], dialog, si)
+			if hr == comSOK && si != nil {
+				syscall.SyscallN(comVtbl(dialog)[vtblDlgSetFolder], uintptr(dialog), uintptr(si))
 				comRelease(si)
 			}
 		}
@@ -240,7 +240,7 @@ func setDlgCommonOptions(dialog, hwnd uintptr, opts FileDialogOptions, isOpen bo
 }
 
 // setDlgFileTypes sets the COMDLG_FILTERSPEC array on the dialog.
-func setDlgFileTypes(dialog uintptr, filters []FileTypeFilter) {
+func setDlgFileTypes(dialog unsafe.Pointer, filters []FileTypeFilter) {
 	specs := make([]comdlgFilterSpec, 0, len(filters))
 	// Keep UTF-16 backing slices alive for the duration of the vtable call.
 	var backing [][]uint16
@@ -261,7 +261,7 @@ func setDlgFileTypes(dialog uintptr, filters []FileTypeFilter) {
 		return
 	}
 	syscall.SyscallN(comVtbl(dialog)[vtblDlgSetFileTypes],
-		dialog,
+		uintptr(dialog),
 		uintptr(len(specs)),
 		uintptr(unsafe.Pointer(&specs[0])),
 	)
@@ -284,28 +284,29 @@ func dlgBuildFilterSpec(exts []string) string {
 	return strings.Join(parts, ";")
 }
 
-// comVtbl returns the vtable of a COM interface pointer.
-func comVtbl(obj uintptr) *[64]uintptr {
-	return (*[64]uintptr)(unsafe.Pointer(*(*uintptr)(unsafe.Pointer(obj)))) //nolint:govet // COM vtable dereference
+// comVtbl returns the vtable of a COM interface pointer. A COM object's first
+// word is its vtable pointer.
+func comVtbl(obj unsafe.Pointer) *[64]uintptr {
+	return (*[64]uintptr)(*(*unsafe.Pointer)(obj))
 }
 
 // comRelease calls IUnknown::Release on a COM interface pointer.
-func comRelease(obj uintptr) {
-	if obj != 0 {
-		syscall.SyscallN(comVtbl(obj)[vtblDlgRelease], obj)
+func comRelease(obj unsafe.Pointer) {
+	if obj != nil {
+		syscall.SyscallN(comVtbl(obj)[vtblDlgRelease], uintptr(obj))
 	}
 }
 
 // shellItemPath extracts the filesystem path from an IShellItem via GetDisplayName.
-func shellItemPath(item uintptr) string {
-	if item == 0 {
+func shellItemPath(item unsafe.Pointer) string {
+	if item == nil {
 		return ""
 	}
-	var pszPath uintptr
-	hr, _, _ := syscall.SyscallN(comVtbl(item)[vtblSIGetDisplayName], item, sigdnFileSysPath, uintptr(unsafe.Pointer(&pszPath)))
-	if hr != comSOK || pszPath == 0 {
+	var pszPath unsafe.Pointer
+	hr, _, _ := syscall.SyscallN(comVtbl(item)[vtblSIGetDisplayName], uintptr(item), sigdnFileSysPath, uintptr(unsafe.Pointer(&pszPath)))
+	if hr != comSOK || pszPath == nil {
 		return ""
 	}
-	defer procCoTaskMemFree.Call(pszPath)
-	return windows.UTF16PtrToString((*uint16)(unsafe.Pointer(pszPath))) //nolint:govet // CoTaskMem pointer from IShellItem
+	defer procCoTaskMemFree.Call(uintptr(pszPath))
+	return windows.UTF16PtrToString((*uint16)(pszPath))
 }

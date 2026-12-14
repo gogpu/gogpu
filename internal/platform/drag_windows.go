@@ -157,27 +157,27 @@ func buildDropFilesHGlobal(paths []string) (uintptr, error) {
 		return 0, fmt.Errorf("drag: GlobalAlloc failed")
 	}
 
-	ptr, _, _ := procGlobalLock.Call(hGlobal)
-	if ptr == 0 {
+	ptr := globalLock(hGlobal)
+	if ptr == nil {
 		procGlobalFree.Call(hGlobal)
 		return 0, fmt.Errorf("drag: GlobalLock failed")
 	}
 
 	// Write DROPFILES header.
-	df := (*dropFiles)(unsafe.Pointer(ptr)) //nolint:govet // GlobalLock returns locked memory pointer
+	df := (*dropFiles)(ptr)
 	df.pFiles = headerSize
 	df.fWide = 1 // Unicode
 
 	// Write file paths after the header.
-	offset := ptr + uintptr(headerSize)
+	offset := unsafe.Add(ptr, uintptr(headerSize))
 	for _, u16 := range utf16Paths {
 		for _, ch := range u16 {
-			binary.LittleEndian.PutUint16(unsafe.Slice((*byte)(unsafe.Pointer(offset)), 2), ch) //nolint:govet // HGLOBAL offset arithmetic
-			offset += 2
+			binary.LittleEndian.PutUint16(unsafe.Slice((*byte)(offset), 2), ch)
+			offset = unsafe.Add(offset, 2)
 		}
 	}
 	// Double-null terminator (GMEM_ZEROINIT already zeroed, but be explicit).
-	binary.LittleEndian.PutUint16(unsafe.Slice((*byte)(unsafe.Pointer(offset)), 2), 0) //nolint:govet // HGLOBAL offset arithmetic
+	binary.LittleEndian.PutUint16(unsafe.Slice((*byte)(offset), 2), 0)
 
 	procGlobalUnlock.Call(hGlobal)
 	return hGlobal, nil
@@ -188,18 +188,18 @@ func buildDropFilesHGlobal(paths []string) (uintptr, error) {
 // simpleDataObject implements IDataObject with a single CF_HDROP format.
 // vtblPtr (first field) points to a GlobalAlloc'd vtable — COM reads *this to get it.
 type simpleDataObject struct {
-	vtblPtr  uintptr
+	vtblPtr  unsafe.Pointer
 	refCount int32
 	hGlobal  uintptr
 }
 
 func newSimpleDataObject(hGlobal uintptr) *simpleDataObject {
 	// Allocate vtable in non-GC memory so COM can safely dereference it.
-	vtblMem, _, _ := procGlobalAlloc.Call(uintptr(gmemFixed), 12*unsafe.Sizeof(uintptr(0)))
-	if vtblMem == 0 {
+	vtblMem := globalAllocFixed(12 * unsafe.Sizeof(uintptr(0)))
+	if vtblMem == nil {
 		return nil
 	}
-	vtbl := unsafe.Slice((*uintptr)(unsafe.Pointer(vtblMem)), 12) //nolint:govet // GlobalAlloc returns non-GC memory
+	vtbl := unsafe.Slice((*uintptr)(vtblMem), 12)
 	// IUnknown
 	vtbl[0] = syscall.NewCallback(dataObjQueryInterface)
 	vtbl[1] = syscall.NewCallback(dataObjAddRef)
@@ -230,30 +230,30 @@ func (o *simpleDataObject) comPtr() uintptr {
 }
 
 // IUnknown::QueryInterface — only accept IUnknown and IDataObject.
-func dataObjQueryInterface(this, riid, ppvObject uintptr) uintptr {
-	if ppvObject == 0 {
+func dataObjQueryInterface(this, riid, ppvObject unsafe.Pointer) uintptr {
+	if ppvObject == nil {
 		return 0x80070057 // E_INVALIDARG
 	}
-	guid := (*comGUID)(unsafe.Pointer(riid)) //nolint:govet // COM REFIID pointer cast
+	guid := (*comGUID)(riid)
 	if guidEqual(guid, &iidIUnknown) || guidEqual(guid, &iidIDataObject) {
-		*(*uintptr)(unsafe.Pointer(ppvObject)) = this //nolint:govet // COM out-pointer write
+		*(*unsafe.Pointer)(ppvObject) = this
 		dataObjAddRef(this)
 		return 0 // S_OK
 	}
-	*(*uintptr)(unsafe.Pointer(ppvObject)) = 0 //nolint:govet // COM out-pointer null on failure
-	return 0x80004002                          // E_NOINTERFACE
+	*(*unsafe.Pointer)(ppvObject) = nil
+	return 0x80004002 // E_NOINTERFACE
 }
 
 // IUnknown::AddRef
-func dataObjAddRef(this uintptr) uintptr {
-	obj := (*simpleDataObject)(unsafe.Pointer(this)) //nolint:govet // COM this pointer cast
+func dataObjAddRef(this unsafe.Pointer) uintptr {
+	obj := (*simpleDataObject)(this)
 	obj.refCount++
 	return uintptr(obj.refCount)
 }
 
 // IUnknown::Release
-func dataObjRelease(this uintptr) uintptr {
-	obj := (*simpleDataObject)(unsafe.Pointer(this)) //nolint:govet // COM this pointer cast
+func dataObjRelease(this unsafe.Pointer) uintptr {
+	obj := (*simpleDataObject)(this)
 	obj.refCount--
 	if obj.refCount <= 0 {
 		if obj.hGlobal != 0 {
@@ -265,12 +265,12 @@ func dataObjRelease(this uintptr) uintptr {
 }
 
 // IDataObject::GetData
-func dataObjGetData(this, pFormatEtc, pMedium uintptr) uintptr {
-	if pFormatEtc == 0 || pMedium == 0 {
+func dataObjGetData(this, pFormatEtc, pMedium unsafe.Pointer) uintptr {
+	if pFormatEtc == nil || pMedium == nil {
 		return 0x80070057 // E_INVALIDARG
 	}
-	obj := (*simpleDataObject)(unsafe.Pointer(this))   //nolint:govet // COM this pointer cast
-	fmtEtc := (*formatETC)(unsafe.Pointer(pFormatEtc)) //nolint:govet // COM struct pointer cast
+	obj := (*simpleDataObject)(this)
+	fmtEtc := (*formatETC)(pFormatEtc)
 
 	if fmtEtc.cfFormat != cfHDROP || fmtEtc.tymed&tymedHGlobal == 0 {
 		return 0x80040064 // DV_E_FORMATETC
@@ -291,19 +291,19 @@ func dataObjGetData(this, pFormatEtc, pMedium uintptr) uintptr {
 		return 0x8007000E // E_OUTOFMEMORY
 	}
 
-	srcPtr, _, _ := procGlobalLock.Call(obj.hGlobal)
-	dstPtr, _, _ := procGlobalLock.Call(dst)
-	if srcPtr != 0 && dstPtr != 0 {
+	srcPtr := globalLock(obj.hGlobal)
+	dstPtr := globalLock(dst)
+	if srcPtr != nil && dstPtr != nil {
 		// Copy memory.
 		copy(
-			unsafe.Slice((*byte)(unsafe.Pointer(dstPtr)), srcSize), //nolint:govet // GlobalLock pointer
-			unsafe.Slice((*byte)(unsafe.Pointer(srcPtr)), srcSize), //nolint:govet // GlobalLock pointer
+			unsafe.Slice((*byte)(dstPtr), srcSize),
+			unsafe.Slice((*byte)(srcPtr), srcSize),
 		)
 	}
 	procGlobalUnlock.Call(obj.hGlobal)
 	procGlobalUnlock.Call(dst)
 
-	med := (*stgMedium)(unsafe.Pointer(pMedium)) //nolint:govet // COM out-pointer cast
+	med := (*stgMedium)(pMedium)
 	med.tymed = tymedHGlobal
 	med.hGlobal = dst
 	med.pUnkForRelease = 0
@@ -312,16 +312,16 @@ func dataObjGetData(this, pFormatEtc, pMedium uintptr) uintptr {
 }
 
 // IDataObject::GetDataHere — not supported.
-func dataObjGetDataHere(this, pFormatEtc, pMedium uintptr) uintptr {
+func dataObjGetDataHere(this, pFormatEtc, pMedium unsafe.Pointer) uintptr {
 	return 0x80004001 // E_NOTIMPL
 }
 
 // IDataObject::QueryGetData
-func dataObjQueryGetData(this, pFormatEtc uintptr) uintptr {
-	if pFormatEtc == 0 {
+func dataObjQueryGetData(this, pFormatEtc unsafe.Pointer) uintptr {
+	if pFormatEtc == nil {
 		return 0x80070057 // E_INVALIDARG
 	}
-	fmtEtc := (*formatETC)(unsafe.Pointer(pFormatEtc)) //nolint:govet // COM struct pointer cast
+	fmtEtc := (*formatETC)(pFormatEtc)
 	if fmtEtc.cfFormat == cfHDROP && fmtEtc.tymed&tymedHGlobal != 0 {
 		return 0 // S_OK
 	}
@@ -329,19 +329,19 @@ func dataObjQueryGetData(this, pFormatEtc uintptr) uintptr {
 }
 
 // IDataObject::GetCanonicalFormatEtc — not supported.
-func dataObjGetCanonicalFormatEtc(this, pFormatIn, pFormatOut uintptr) uintptr {
+func dataObjGetCanonicalFormatEtc(this, pFormatIn, pFormatOut unsafe.Pointer) uintptr {
 	return 0x80004001 // E_NOTIMPL
 }
 
 // IDataObject::SetData — not supported.
-func dataObjSetData(this, pFormatEtc, pMedium, fRelease uintptr) uintptr {
+func dataObjSetData(this, pFormatEtc, pMedium unsafe.Pointer, fRelease uintptr) uintptr {
 	return 0x80004001 // E_NOTIMPL
 }
 
 // IDataObject::EnumFormatEtc — returns an enumerator for our single CF_HDROP format.
 // Explorer calls this to discover available clipboard formats during drag-over.
-func dataObjEnumFormatEtc(this, dwDirection, ppEnumFormatEtc uintptr) uintptr {
-	if ppEnumFormatEtc == 0 {
+func dataObjEnumFormatEtc(this unsafe.Pointer, dwDirection uintptr, ppEnumFormatEtc unsafe.Pointer) uintptr {
+	if ppEnumFormatEtc == nil {
 		return 0x80070057 // E_INVALIDARG
 	}
 	// DATADIR_GET = 1, DATADIR_SET = 2
@@ -352,8 +352,8 @@ func dataObjEnumFormatEtc(this, dwDirection, ppEnumFormatEtc uintptr) uintptr {
 	if enum == nil {
 		return 0x8007000E // E_OUTOFMEMORY
 	}
-	*(*uintptr)(unsafe.Pointer(ppEnumFormatEtc)) = enum.comPtr() //nolint:govet // COM out-pointer write
-	return 0                                                     // S_OK
+	*(*unsafe.Pointer)(ppEnumFormatEtc) = unsafe.Pointer(enum)
+	return 0 // S_OK
 }
 
 // --- IEnumFORMATETC ---
@@ -362,17 +362,17 @@ var iidIEnumFORMATETC = comGUID{0x00000103, 0x0000, 0x0000, [8]byte{0xC0, 0x00, 
 
 // formatEnumerator implements IEnumFORMATETC with a single CF_HDROP entry.
 type formatEnumerator struct {
-	vtblPtr  uintptr
+	vtblPtr  unsafe.Pointer
 	refCount int32
 	index    int32 // current enumeration position (0 or 1)
 }
 
 func newFormatEnumerator() *formatEnumerator {
-	vtblMem, _, _ := procGlobalAlloc.Call(uintptr(gmemFixed), 7*unsafe.Sizeof(uintptr(0)))
-	if vtblMem == 0 {
+	vtblMem := globalAllocFixed(7 * unsafe.Sizeof(uintptr(0)))
+	if vtblMem == nil {
 		return nil
 	}
-	vtbl := unsafe.Slice((*uintptr)(unsafe.Pointer(vtblMem)), 7) //nolint:govet // GlobalAlloc returns non-GC memory
+	vtbl := unsafe.Slice((*uintptr)(vtblMem), 7)
 	// IUnknown
 	vtbl[0] = syscall.NewCallback(enumFmtQueryInterface)
 	vtbl[1] = syscall.NewCallback(enumFmtAddRef)
@@ -395,45 +395,45 @@ func (o *formatEnumerator) comPtr() uintptr {
 	return uintptr(unsafe.Pointer(o))
 }
 
-func enumFmtQueryInterface(this, riid, ppvObject uintptr) uintptr {
-	if ppvObject == 0 {
+func enumFmtQueryInterface(this, riid, ppvObject unsafe.Pointer) uintptr {
+	if ppvObject == nil {
 		return 0x80070057 // E_INVALIDARG
 	}
-	guid := (*comGUID)(unsafe.Pointer(riid)) //nolint:govet // COM REFIID pointer cast
+	guid := (*comGUID)(riid)
 	if guidEqual(guid, &iidIUnknown) || guidEqual(guid, &iidIEnumFORMATETC) {
-		*(*uintptr)(unsafe.Pointer(ppvObject)) = this //nolint:govet // COM out-pointer write
+		*(*unsafe.Pointer)(ppvObject) = this
 		enumFmtAddRef(this)
 		return 0 // S_OK
 	}
-	*(*uintptr)(unsafe.Pointer(ppvObject)) = 0 //nolint:govet // COM out-pointer null on failure
-	return 0x80004002                          // E_NOINTERFACE
+	*(*unsafe.Pointer)(ppvObject) = nil
+	return 0x80004002 // E_NOINTERFACE
 }
 
-func enumFmtAddRef(this uintptr) uintptr {
-	obj := (*formatEnumerator)(unsafe.Pointer(this)) //nolint:govet // COM this pointer cast
+func enumFmtAddRef(this unsafe.Pointer) uintptr {
+	obj := (*formatEnumerator)(this)
 	obj.refCount++
 	return uintptr(obj.refCount)
 }
 
-func enumFmtRelease(this uintptr) uintptr {
-	obj := (*formatEnumerator)(unsafe.Pointer(this)) //nolint:govet // COM this pointer cast
+func enumFmtRelease(this unsafe.Pointer) uintptr {
+	obj := (*formatEnumerator)(this)
 	obj.refCount--
 	return uintptr(obj.refCount)
 }
 
 // IEnumFORMATETC::Next — returns the next N FORMATETC entries.
-func enumFmtNext(this, celt, rgelt, pceltFetched uintptr) uintptr {
-	if rgelt == 0 {
+func enumFmtNext(this unsafe.Pointer, celt uintptr, rgelt, pceltFetched unsafe.Pointer) uintptr {
+	if rgelt == nil {
 		return 0x80070057 // E_INVALIDARG
 	}
-	obj := (*formatEnumerator)(unsafe.Pointer(this)) //nolint:govet // COM this pointer cast
+	obj := (*formatEnumerator)(this)
 
 	fetched := uint32(0)
 	for i := uintptr(0); i < celt; i++ {
 		if obj.index >= 1 { // we have exactly one format
 			break
 		}
-		dst := (*formatETC)(unsafe.Pointer(rgelt + i*unsafe.Sizeof(formatETC{}))) //nolint:govet // COM array element
+		dst := (*formatETC)(unsafe.Add(rgelt, i*unsafe.Sizeof(formatETC{})))
 		dst.cfFormat = cfHDROP
 		dst.ptd = 0
 		dst.dwAspect = dvaspectContent
@@ -442,8 +442,8 @@ func enumFmtNext(this, celt, rgelt, pceltFetched uintptr) uintptr {
 		obj.index++
 		fetched++
 	}
-	if pceltFetched != 0 {
-		*(*uint32)(unsafe.Pointer(pceltFetched)) = fetched //nolint:govet // COM out-pointer
+	if pceltFetched != nil {
+		*(*uint32)(pceltFetched) = fetched
 	}
 	if fetched < uint32(celt) {
 		return 1 // S_FALSE — fewer items returned than requested
@@ -452,8 +452,8 @@ func enumFmtNext(this, celt, rgelt, pceltFetched uintptr) uintptr {
 }
 
 // IEnumFORMATETC::Skip
-func enumFmtSkip(this, celt uintptr) uintptr {
-	obj := (*formatEnumerator)(unsafe.Pointer(this)) //nolint:govet // COM this pointer cast
+func enumFmtSkip(this unsafe.Pointer, celt uintptr) uintptr {
+	obj := (*formatEnumerator)(this)
 	obj.index += int32(celt)
 	if obj.index > 1 {
 		obj.index = 1
@@ -463,39 +463,39 @@ func enumFmtSkip(this, celt uintptr) uintptr {
 }
 
 // IEnumFORMATETC::Reset
-func enumFmtReset(this uintptr) uintptr {
-	obj := (*formatEnumerator)(unsafe.Pointer(this)) //nolint:govet // COM this pointer cast
+func enumFmtReset(this unsafe.Pointer) uintptr {
+	obj := (*formatEnumerator)(this)
 	obj.index = 0
 	return 0 // S_OK
 }
 
 // IEnumFORMATETC::Clone
-func enumFmtClone(this, ppEnum uintptr) uintptr {
-	if ppEnum == 0 {
+func enumFmtClone(this, ppEnum unsafe.Pointer) uintptr {
+	if ppEnum == nil {
 		return 0x80070057 // E_INVALIDARG
 	}
-	obj := (*formatEnumerator)(unsafe.Pointer(this)) //nolint:govet // COM this pointer cast
+	obj := (*formatEnumerator)(this)
 	clone := newFormatEnumerator()
 	if clone == nil {
 		return 0x8007000E // E_OUTOFMEMORY
 	}
 	clone.index = obj.index
-	*(*uintptr)(unsafe.Pointer(ppEnum)) = clone.comPtr() //nolint:govet // COM out-pointer write
-	return 0                                             // S_OK
+	*(*unsafe.Pointer)(ppEnum) = unsafe.Pointer(clone)
+	return 0 // S_OK
 }
 
 // IDataObject::DAdvise — not supported.
-func dataObjDAdvise(this, pFormatEtc, advf, pAdviseSink, pdwConnection uintptr) uintptr {
+func dataObjDAdvise(this, pFormatEtc unsafe.Pointer, advf uintptr, pAdviseSink, pdwConnection unsafe.Pointer) uintptr {
 	return 0x80040003 // OLE_E_ADVISENOTSUPPORTED
 }
 
 // IDataObject::DUnadvise — not supported.
-func dataObjDUnadvise(this, dwConnection uintptr) uintptr {
+func dataObjDUnadvise(this unsafe.Pointer, dwConnection uintptr) uintptr {
 	return 0x80040003 // OLE_E_ADVISENOTSUPPORTED
 }
 
 // IDataObject::EnumDAdvise — not supported.
-func dataObjEnumDAdvise(this, ppEnumAdvise uintptr) uintptr {
+func dataObjEnumDAdvise(this, ppEnumAdvise unsafe.Pointer) uintptr {
 	return 0x80040003 // OLE_E_ADVISENOTSUPPORTED
 }
 
@@ -503,16 +503,16 @@ func dataObjEnumDAdvise(this, ppEnumAdvise uintptr) uintptr {
 
 // simpleDropSource implements IDropSource.
 type simpleDropSource struct {
-	vtblPtr  uintptr
+	vtblPtr  unsafe.Pointer
 	refCount int32
 }
 
 func newSimpleDropSource() *simpleDropSource {
-	vtblMem, _, _ := procGlobalAlloc.Call(uintptr(gmemFixed), 5*unsafe.Sizeof(uintptr(0)))
-	if vtblMem == 0 {
+	vtblMem := globalAllocFixed(5 * unsafe.Sizeof(uintptr(0)))
+	if vtblMem == nil {
 		return nil
 	}
-	vtbl := unsafe.Slice((*uintptr)(unsafe.Pointer(vtblMem)), 5) //nolint:govet // GlobalAlloc returns non-GC memory
+	vtbl := unsafe.Slice((*uintptr)(vtblMem), 5)
 	vtbl[0] = syscall.NewCallback(dropSrcQueryInterface)
 	vtbl[1] = syscall.NewCallback(dropSrcAddRef)
 	vtbl[2] = syscall.NewCallback(dropSrcRelease)
@@ -532,35 +532,35 @@ func (o *simpleDropSource) comPtr() uintptr {
 }
 
 // IUnknown methods for IDropSource — only accept IUnknown and IDropSource.
-func dropSrcQueryInterface(this, riid, ppvObject uintptr) uintptr {
-	if ppvObject == 0 {
+func dropSrcQueryInterface(this, riid, ppvObject unsafe.Pointer) uintptr {
+	if ppvObject == nil {
 		return 0x80070057 // E_INVALIDARG
 	}
-	guid := (*comGUID)(unsafe.Pointer(riid)) //nolint:govet // COM REFIID pointer cast
+	guid := (*comGUID)(riid)
 	if guidEqual(guid, &iidIUnknown) || guidEqual(guid, &iidIDropSource) {
-		*(*uintptr)(unsafe.Pointer(ppvObject)) = this //nolint:govet // COM out-pointer write
+		*(*unsafe.Pointer)(ppvObject) = this
 		dropSrcAddRef(this)
 		return 0 // S_OK
 	}
-	*(*uintptr)(unsafe.Pointer(ppvObject)) = 0 //nolint:govet // COM out-pointer null on failure
-	return 0x80004002                          // E_NOINTERFACE
+	*(*unsafe.Pointer)(ppvObject) = nil
+	return 0x80004002 // E_NOINTERFACE
 }
 
-func dropSrcAddRef(this uintptr) uintptr {
-	obj := (*simpleDropSource)(unsafe.Pointer(this)) //nolint:govet // COM this pointer cast
+func dropSrcAddRef(this unsafe.Pointer) uintptr {
+	obj := (*simpleDropSource)(this)
 	obj.refCount++
 	return uintptr(obj.refCount)
 }
 
-func dropSrcRelease(this uintptr) uintptr {
-	obj := (*simpleDropSource)(unsafe.Pointer(this)) //nolint:govet // COM this pointer cast
+func dropSrcRelease(this unsafe.Pointer) uintptr {
+	obj := (*simpleDropSource)(this)
 	obj.refCount--
 	return uintptr(obj.refCount)
 }
 
 // IDropSource::QueryContinueDrag
 // Called by DoDragDrop to determine whether to continue, cancel, or complete.
-func dropSrcQueryContinueDrag(this, fEscapePressed, grfKeyState uintptr) uintptr {
+func dropSrcQueryContinueDrag(this unsafe.Pointer, fEscapePressed, grfKeyState uintptr) uintptr {
 	if fEscapePressed != 0 {
 		return dragdropSCancel // DRAGDROP_S_CANCEL
 	}
@@ -572,6 +572,6 @@ func dropSrcQueryContinueDrag(this, fEscapePressed, grfKeyState uintptr) uintptr
 }
 
 // IDropSource::GiveFeedback — use system default drag cursors.
-func dropSrcGiveFeedback(this, dwEffect uintptr) uintptr {
+func dropSrcGiveFeedback(this unsafe.Pointer, dwEffect uintptr) uintptr {
 	return 0x00040102 // DRAGDROP_S_USEDEFAULTCURSORS
 }
