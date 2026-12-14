@@ -2,7 +2,10 @@
 
 package platform
 
-import "testing"
+import (
+	"testing"
+	"unsafe"
+)
 
 func TestDlgBuildFilterSpec(t *testing.T) {
 	tests := []struct {
@@ -60,4 +63,23 @@ func TestDlgBuildFilterSpec(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestComVtblReadsFirstWord(t *testing.T) {
+	// The full 64-entry array: comVtbl converts the vtable pointer to
+	// *[64]uintptr, and checkptr under -race rejects that when the backing
+	// allocation is smaller. Real COM vtables live in GlobalAlloc'd memory.
+	vtbl := [64]uintptr{2: 0x3333, 3: 0x4444}
+	obj := struct{ vtbl unsafe.Pointer }{vtbl: unsafe.Pointer(&vtbl[0])}
+	got := comVtbl(unsafe.Pointer(&obj))
+	if got[2] != 0x3333 || got[3] != 0x4444 {
+		t.Fatalf("comVtbl = %#v, want the vtable words", got[:4])
+	}
+}
+
+func TestComNilObject(t *testing.T) {
+	if p := shellItemPath(nil); p != "" {
+		t.Fatalf("shellItemPath(nil) = %q, want empty", p)
+	}
+	comRelease(nil) // a nil interface pointer must not reach Release
 }

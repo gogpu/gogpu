@@ -295,7 +295,7 @@ func objcCallVoid(t *testing.T, rt *objcRuntime, self, sel uintptr, args ...objc
 func objcRetType[T any]() *types.TypeDescriptor {
 	var zero T
 	switch any(zero).(type) {
-	case uintptr:
+	case uintptr, unsafe.Pointer:
 		return types.PointerTypeDescriptor
 	case uint64:
 		return types.UInt64TypeDescriptor
@@ -393,11 +393,10 @@ func loadMetalDevice(t *testing.T) uintptr {
 	return device
 }
 
-func cString(ptr uintptr) string {
-	if ptr == 0 {
+func cString(p unsafe.Pointer) string {
+	if p == nil {
 		return ""
 	}
-	p := unsafe.Pointer(ptr) //nolint:govet // ObjC C string pointer, safe FFI usage
 	var length int
 	for *(*byte)(unsafe.Add(p, length)) != 0 {
 		length++
@@ -554,8 +553,8 @@ func TestDarwinNSStringRoundTrip(t *testing.T) {
 			t.Fatalf("NSString length = %d, want 5", length)
 		}
 
-		utf8Ptr := objcCallRet[uintptr](t, rt, obj, selUTF8)
-		if utf8Ptr == 0 {
+		utf8Ptr := objcCallRet[unsafe.Pointer](t, rt, obj, selUTF8)
+		if utf8Ptr == nil {
 			t.Fatal("NSString UTF8String returned nil")
 		}
 		if got := cString(utf8Ptr); got != "goffi" {
@@ -885,8 +884,8 @@ func TestDarwinObjcStressLoop(t *testing.T) {
 		if length != 5 {
 			t.Fatalf("NSString length = %d, want 5", length)
 		}
-		utf8Ptr := objcCallRet[uintptr](t, rt, left, selUTF8)
-		if utf8Ptr == 0 {
+		utf8Ptr := objcCallRet[unsafe.Pointer](t, rt, left, selUTF8)
+		if utf8Ptr == nil {
 			t.Fatal("NSString UTF8String returned nil")
 		}
 		if got := cString(utf8Ptr); got != "alpha" {

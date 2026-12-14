@@ -1541,17 +1541,14 @@ func (p *windowsPlatform) ClipboardRead() (string, error) {
 		return "", nil // clipboard empty or not text
 	}
 
-	ptr, _, _ := procGlobalLock.Call(h)
-	if ptr == 0 {
+	ptr := globalLock(h)
+	if ptr == nil {
 		return "", fmt.Errorf("GlobalLock failed")
 	}
 	defer procGlobalUnlock.Call(h)
 
-	// Read UTF-16 null-terminated string from locked global memory.
-	// ptr is a valid address returned by GlobalLock; we must convert
-	// uintptr -> unsafe.Pointer to read it.  go vet flags this pattern
-	// but it is the standard way to work with Win32 memory APIs.
-	p16 := (*uint16)(unsafe.Pointer(ptr)) //nolint:govet // syscall return value from GlobalLock
+	// Read the UTF-16 null-terminated string from the locked global memory.
+	p16 := (*uint16)(ptr)
 	text := windows.UTF16PtrToString(p16)
 	return text, nil
 }
@@ -1576,18 +1573,15 @@ func (p *windowsPlatform) ClipboardWrite(text string) error {
 		return fmt.Errorf("GlobalAlloc failed")
 	}
 
-	ptr, _, _ := procGlobalLock.Call(h)
-	if ptr == 0 {
+	ptr := globalLock(h)
+	if ptr == nil {
 		procGlobalFree.Call(h)
 		return fmt.Errorf("GlobalLock failed")
 	}
 
 	// Copy UTF-16 data to locked global memory.
-	// ptr is a valid address from GlobalLock; uintptr -> Pointer conversion
-	// is the standard pattern for Win32 memory APIs.
-	dst := unsafe.Pointer(ptr) //nolint:govet // syscall return value from GlobalLock
 	for i := 0; i < len(utf16); i++ {
-		*(*uint16)(unsafe.Add(dst, uintptr(i)*2)) = utf16[i]
+		*(*uint16)(unsafe.Add(ptr, uintptr(i)*2)) = utf16[i]
 	}
 
 	procGlobalUnlock.Call(h)
@@ -2862,7 +2856,7 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 		return 0
 
 	case wmGetMinMaxInfo:
-		mmi := (*minMaxInfo)(unsafe.Pointer(lParam)) //nolint:govet // lParam is MINMAXINFO*
+		mmi := (*minMaxInfo)(ptrFromAddress(lParam))
 		// Let DefWindowProc fill defaults first.
 		procDefWindowProcW.Call(uintptr(hwnd), uintptr(message), wParam, lParam)
 		w.sizeMu.RLock()
@@ -2922,7 +2916,7 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 
 		if frameless && wParam != 0 {
 			// Save original top before DefWindowProc adjusts it
-			rgrc := (*rect)(unsafe.Pointer(lParam)) //nolint:govet // lParam is NCCALCSIZE_PARAMS*
+			rgrc := (*rect)(ptrFromAddress(lParam))
 			frameTop := rgrc.top
 
 			// Let Windows calculate NC area (borders, title bar)
@@ -3029,7 +3023,7 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 		// This prevents Windows from using stale frame metrics during multi-monitor transitions.
 		// SDL3 (SDL_windowswindow.c) and GLFW (win32_window.c) both implement this message.
 		newDpi := uint32(wParam)
-		sizeOut := (*win32Size)(unsafe.Pointer(lParam)) //nolint:govet // lParam is SIZE*
+		sizeOut := (*win32Size)(ptrFromAddress(lParam))
 		logW, logH := w.LogicalSize()
 		scale := float64(newDpi) / 96.0
 		outerRect := rect{
@@ -3047,7 +3041,7 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 	case wmDpiChanged:
 		// Window moved to a monitor with different DPI.
 		// lParam points to a RECT with the suggested new position/size.
-		suggestedRect := (*rect)(unsafe.Pointer(lParam)) //nolint:govet // lParam is RECT*
+		suggestedRect := (*rect)(ptrFromAddress(lParam))
 		procSetWindowPos.Call(uintptr(w.hwnd), 0,
 			uintptr(suggestedRect.left),
 			uintptr(suggestedRect.top),

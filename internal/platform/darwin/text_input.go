@@ -193,7 +193,7 @@ func ObjectString(object ID) string {
 		return ""
 	}
 	ptr := NSStringUTF8Ptr(value)
-	if ptr == 0 {
+	if ptr == nil {
 		return ""
 	}
 	units := NSStringLength(value)
@@ -202,14 +202,10 @@ func ObjectString(object ID) string {
 	if units == 0 || units > 1<<20 {
 		return ""
 	}
-	// NSStringUTF8Ptr returns an address owned by AppKit. Reinterpret the
-	// uintptr bits without pointer arithmetic on a Go allocation so checkptr
-	// accepts reads from this foreign C string.
-	nativePointer := *(*unsafe.Pointer)(unsafe.Pointer(&ptr))
 	byteCount := 0
 	for maxUTF8Bytes := int(units) * 4; byteCount <= maxUTF8Bytes; byteCount++ {
-		if *(*byte)(unsafe.Add(nativePointer, byteCount)) == 0 {
-			return string(unsafe.Slice((*byte)(nativePointer), byteCount))
+		if *(*byte)(unsafe.Add(ptr, byteCount)) == 0 {
+			return string(unsafe.Slice((*byte)(ptr), byteCount))
 		}
 	}
 	return ""
