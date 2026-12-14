@@ -1133,9 +1133,9 @@ func (p *Platform) handleMotionNotify(w *x11Window, e *MotionNotifyEvent) {
 	w.eventMu.Unlock()
 
 	// In locked mode, compute delta from center and warp back. The pointer
-	// position and the centre are compared in physical pixels: the centre
+	// position and the center are compared in physical pixels: the center
 	// (w.width/2) and the warp-back target are physical, and at a fractional
-	// scale comparing the logical position against the physical centre made
+	// scale comparing the logical position against the physical center made
 	// the warp-back event itself produce a delta, feeding the loop (#623).
 	if cursorMode == 1 {
 		deltaPhysX := physX - centerX

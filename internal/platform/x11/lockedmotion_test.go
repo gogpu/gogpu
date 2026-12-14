@@ -5,7 +5,7 @@ package x11
 import "testing"
 
 // TestLockedMotionDeltaAtFractionalScale verifies #623: in locked mode the
-// pointer position is compared with the centre in physical pixels and only
+// pointer position is compared with the center in physical pixels and only
 // the resulting displacement is converted to logical units.
 func TestLockedMotionDeltaAtFractionalScale(t *testing.T) {
 	const (
@@ -23,7 +23,7 @@ func TestLockedMotionDeltaAtFractionalScale(t *testing.T) {
 		w.cursorCenterX = int16(w.width / 2)
 		w.cursorCenterY = int16(w.height / 2)
 
-		// The pointer moved by the logical delta from the centre, reported
+		// The pointer moved by the logical delta from the center, reported
 		// by X11 in physical pixels.
 		evX := int16(float64(w.cursorCenterX) + logicalDeltaX*scale)
 		evY := int16(float64(w.cursorCenterY) + logicalDeltaY*scale)
@@ -42,7 +42,7 @@ func TestLockedMotionDeltaAtFractionalScale(t *testing.T) {
 			t.Errorf("scale %v: locked motion sent %v, want one WarpPointer", scale, sent)
 		}
 
-		// The warp-back MotionNotify at the centre is not motion.
+		// The warp-back MotionNotify at the center is not motion.
 		p.handleMotionNotify(w, &MotionNotifyEvent{EventX: w.cursorCenterX, EventY: w.cursorCenterY})
 		if events := popPointer(w); len(events) != 0 {
 			t.Errorf("scale %v: warp-back reported %+v", scale, events)
