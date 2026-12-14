@@ -470,16 +470,22 @@ GoGPU uses a three-state rendering model for optimal power efficiency:
 // Event-driven mode (default — 0% CPU when idle)
 app := gogpu.NewApp(gogpu.DefaultConfig())
 
-// Start animation — renders at VSync while token is alive
+// StartAnimation is safe before Run and from any goroutine. While a token
+// is alive the loop ticks OnUpdate at VSync rate; RequestRedraw draws a
+// frame (for example from OnUpdate).
 token := app.StartAnimation()
+app.OnUpdate(func(dt float64) {
+	// ... advance the animation ...
+	app.RequestRedraw()
+})
 // ... animation runs at 60fps ...
-token.Stop() // Loop returns to idle (0% CPU)
+token.Stop() // Last token stopped — the loop returns to idle (0% CPU)
 
 // Request single-frame redraw from any goroutine
 app.RequestRedraw()
 ```
 
-Multiple animation tokens can be active simultaneously. The loop renders continuously until all tokens are stopped.
+Multiple animation tokens can be active simultaneously. While at least one token is alive, the loop ticks `OnUpdate` every frame at VSync and draws a frame when `RequestRedraw` is called; when the last token stops, it returns to idle (0% CPU).
 
 ### Resource Cleanup
 
