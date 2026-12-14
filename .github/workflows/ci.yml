@@ -260,6 +260,36 @@ jobs:
     - name: Run golden tests
       run: go test -count=1 -run '^TestGolden' ./...
 
+  # The public-API golden: an intended API change must come with its regenerated
+  # tools/apigolden/testdata files, as tools/apigolden/README.md prescribes. The
+  # four contexts are regenerated with the running toolchain and compared with
+  # the committed files, so additions and removals of public API cannot bypass
+  # the contract record silently.
+  api-golden:
+    name: API Golden
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: '1.25'
+        cache: true
+
+    - name: Regenerate the goldens and compare
+      run: |
+        GOWORK=off go -C tools run ./apigolden -out apigolden/testdata/api_windows.txt
+        GOWORK=off go -C tools run ./apigolden -goos linux -out apigolden/testdata/api_linux.txt
+        GOWORK=off go -C tools run ./apigolden -goos darwin -goarch arm64 -out apigolden/testdata/api_darwin.txt
+        GOWORK=off go -C tools run ./apigolden -goos js -goarch wasm -out apigolden/testdata/api_wasm.txt
+        if ! git diff --exit-code tools/apigolden/testdata/; then
+          echo "::error::apigolden is stale — regenerate it (tools/apigolden/README.md) and commit the result"
+          exit 1
+        fi
+
   # Linting
   lint:
     name: Lint
@@ -467,7 +497,7 @@ jobs:
   required:
     name: Required checks
     if: always()
-    needs: [build, test, test-macos, test-minimum, golden-tests, lint, lint-targets, formatting, deps]
+    needs: [build, test, test-macos, test-minimum, golden-tests, api-golden, lint, lint-targets, formatting, deps]
     runs-on: ubuntu-latest
 
     steps:
