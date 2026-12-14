@@ -358,6 +358,34 @@ jobs:
         install-mode: none
         args: --timeout=5m
 
+  # go vet across every build target. The vet step in the test matrix runs on
+  # the host OS only, so files tagged for another platform (the windows and
+  # darwin FFI code, for example) are never analyzed. The code is pure Go
+  # (CGO_ENABLED=0), so GOOS/GOARCH on a Linux runner select exactly the files
+  # the target compiles — the same idea as lint-targets — and Go stable carries
+  # the newest analyzer set (it includes unsafeptr, which golangci-lint's govet
+  # leaves off by default).
+  vet-targets:
+    name: Vet - all build targets
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: stable
+        cache: true
+
+    - name: Vet every build target
+      run: |
+        GOWORK=off go vet ./...
+        GOOS=windows GOARCH=amd64 GOWORK=off go vet ./...
+        GOOS=darwin GOARCH=arm64 GOWORK=off go vet ./...
+        GOOS=js GOARCH=wasm GOWORK=off go vet ./...
+
   # Code formatting check
   formatting:
     name: Formatting
@@ -497,7 +525,7 @@ jobs:
   required:
     name: Required checks
     if: always()
-    needs: [build, test, test-macos, test-minimum, golden-tests, api-golden, lint, lint-targets, formatting, deps]
+    needs: [build, test, test-macos, test-minimum, golden-tests, api-golden, lint, lint-targets, vet-targets, formatting, deps]
     runs-on: ubuntu-latest
 
     steps:
