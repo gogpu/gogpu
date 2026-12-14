@@ -1118,7 +1118,8 @@ func (p *Platform) handleEvent(event Event) PlatformEvent {
 func (p *Platform) handleMotionNotify(w *x11Window, e *MotionNotifyEvent) {
 	// X11 reports physical pixels; convert to logical DIP to match
 	// App.Size() and all other platforms (Windows, macOS, Wayland, Browser).
-	x, y := p.physicalToLogical(float64(e.EventX), float64(e.EventY))
+	physX, physY := float64(e.EventX), float64(e.EventY)
+	x, y := p.physicalToLogical(physX, physY)
 
 	w.eventMu.Lock()
 	cursorMode := w.cursorMode
@@ -1131,13 +1132,17 @@ func (p *Platform) handleMotionNotify(w *x11Window, e *MotionNotifyEvent) {
 	w.modifiers = extractModifiers(e.State)
 	w.eventMu.Unlock()
 
-	// In locked mode, compute delta from center and warp back
+	// In locked mode, compute delta from center and warp back. The pointer
+	// position and the center are compared in physical pixels: the center
+	// (w.width/2) and the warp-back target are physical, and at a fractional
+	// scale comparing the logical position against the physical center made
+	// the warp-back event itself produce a delta, feeding the loop (#623).
 	if cursorMode == 1 {
-		deltaX := x - centerX
-		deltaY := y - centerY
+		deltaPhysX := physX - centerX
+		deltaPhysY := physY - centerY
 
 		// Skip the warp-back event (delta=0)
-		if deltaX == 0 && deltaY == 0 {
+		if deltaPhysX == 0 && deltaPhysY == 0 {
 			return
 		}
 
@@ -1150,6 +1155,9 @@ func (p *Platform) handleMotionNotify(w *x11Window, e *MotionNotifyEvent) {
 		if rawMotion {
 			return
 		}
+
+		// Convert only the displacement to logical units for the event.
+		deltaX, deltaY := p.physicalToLogical(deltaPhysX, deltaPhysY)
 
 		// Emit event with relative deltas
 		ev := w.createPointerEvent(gpucontext.PointerMove, gpucontext.ButtonNone, x, y, e.State)
