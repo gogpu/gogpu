@@ -156,7 +156,6 @@ func TestAppRequestRedrawWithInvalidator(t *testing.T) {
 
 func TestAppStartAnimation(t *testing.T) {
 	app := NewApp(DefaultConfig())
-	app.animations = &AnimationController{}
 	app.invalidator = newInvalidator(func() {})
 
 	token := app.StartAnimation()

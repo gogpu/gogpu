@@ -85,7 +85,7 @@ type App struct {
 	// Event-driven rendering
 	invalidator   *Invalidator
 	pendingRedraw atomic.Bool
-	animations    *AnimationController
+	animations    AnimationController // zero value usable: tokens may start before Run (#621)
 	// wakeupFn unblocks WaitEvents from any goroutine (Quit, timers).
 	// Stored atomically so Quit never races with manager/invalidator publish.
 	wakeupFn atomic.Value // holds func()
@@ -591,7 +591,6 @@ func (a *App) startRunLoop() {
 	a.lastFrame = time.Now()
 	a.invalidator = newInvalidator(a.manager.WakeUp)
 	a.wakeupFn.Store(a.manager.WakeUp)
-	a.animations = &AnimationController{}
 	if a.pendingRedraw.Swap(false) {
 		a.invalidator.Invalidate()
 	}
@@ -1671,7 +1670,9 @@ func (a *App) RequestRedraw() {
 }
 
 // StartAnimation signals that an animation is starting.
-// While any animation is active, the main loop renders at VSync rate.
+// While any animation is active, the main loop ticks OnUpdate at VSync rate;
+// call RequestRedraw (for example from OnUpdate) to draw a frame.
+// StartAnimation may be called before Run and from any goroutine.
 // Call Stop() on the returned token when the animation completes.
 func (a *App) StartAnimation() *AnimationToken {
 	token := a.animations.StartAnimation()

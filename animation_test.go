@@ -12,6 +12,20 @@ func TestAnimationController_NoAnimations(t *testing.T) {
 	}
 }
 
+func TestAnimationController_ZeroValueUsable(t *testing.T) {
+	var ac AnimationController
+
+	token := ac.StartAnimation()
+	if !ac.IsAnimating() {
+		t.Error("expected IsAnimating=true after StartAnimation on a zero-value controller")
+	}
+
+	token.Stop()
+	if ac.IsAnimating() {
+		t.Error("expected IsAnimating=false after Stop")
+	}
+}
+
 func TestAnimationController_StartStop(t *testing.T) {
 	ac := &AnimationController{}
 

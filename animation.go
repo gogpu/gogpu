@@ -7,6 +7,7 @@ import "sync/atomic"
 // When all animations complete, the loop returns to idle (0% CPU).
 //
 // Thread-safe: StartAnimation and IsAnimating can be called from any goroutine.
+// The zero value is ready for use.
 type AnimationController struct {
 	count int32 // atomic: number of active animations
 }

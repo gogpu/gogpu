@@ -59,11 +59,36 @@ func TestApp_StartRunLoop(t *testing.T) {
 	if !surfaceAvailableCalled {
 		t.Error("onSurfaceAvailable should be called")
 	}
-	if app.animations == nil {
-		t.Error("animations should be initialized")
+	if app.animations.IsAnimating() {
+		t.Error("no animation should be active without StartAnimation")
 	}
 	if app.pendingRedraw.Load() {
 		t.Error("pendingRedraw should be consumed into the invalidator")
+	}
+}
+
+// TestApp_StartAnimationBeforeRun verifies #621: StartAnimation is safe on a
+// fresh App and the token stays active across startRunLoop.
+func TestApp_StartAnimationBeforeRun(t *testing.T) {
+	app := NewApp(DefaultConfig())
+	app.manager = &mockManager{}
+
+	token := app.StartAnimation()
+	if !app.animations.IsAnimating() {
+		t.Fatal("expected IsAnimating=true after StartAnimation before Run")
+	}
+	if !app.pendingRedraw.Load() {
+		t.Error("expected StartAnimation to request a redraw before Run")
+	}
+
+	app.startRunLoop()
+	if !app.animations.IsAnimating() {
+		t.Error("expected the pre-Run animation token to survive startRunLoop")
+	}
+
+	token.Stop()
+	if app.animations.IsAnimating() {
+		t.Error("expected IsAnimating=false after Stop")
 	}
 }
 
@@ -107,7 +132,6 @@ func TestApp_RunFrame_IdleThenResizeInvalidates(t *testing.T) {
 		renderLoop:    &mockRenderLoop{},
 		platWindow:    &mockWindow{},
 		windowManager: newWindowManager(),
-		animations:    &AnimationController{},
 		lastFrame:     time.Now(),
 	}
 	app.invalidator = newInvalidator(func() {})
@@ -120,7 +144,6 @@ func TestApp_RunFrame_ContinuousWithUpdateAndInput(t *testing.T) {
 		manager:       &mockManager{},
 		renderLoop:    &mockRenderLoop{},
 		windowManager: newWindowManager(),
-		animations:    &AnimationController{},
 		inputState:    input.New(),
 		config:        Config{ContinuousRender: true},
 	}
@@ -621,7 +644,6 @@ func TestApp_RunFrame_ContinuousWaitsForFrameGate(t *testing.T) {
 		renderLoop:    &mockRenderLoop{},
 		platWindow:    win,
 		windowManager: newWindowManager(),
-		animations:    &AnimationController{},
 		inputState:    input.New(),
 		config:        Config{ContinuousRender: true},
 		lastFrame:     time.Now(),
@@ -654,7 +676,6 @@ func TestApp_RunFrame_GateWaitEndsOnQuit(t *testing.T) {
 		renderLoop:    &mockRenderLoop{},
 		platWindow:    win,
 		windowManager: newWindowManager(),
-		animations:    &AnimationController{},
 		config:        Config{ContinuousRender: true},
 		lastFrame:     time.Now(),
 	}
