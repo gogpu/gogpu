@@ -36,7 +36,7 @@ func TestEventSourceCallbackRegistration(t *testing.T) {
 			got = ev
 		})
 		adapter := es.(*eventSourceAdapter)
-		adapter.dispatchKeyPress(gpucontext.KeyA, gpucontext.ModShift)
+		adapter.dispatchKeyPress(gpucontext.KeyEvent{Key: gpucontext.KeyA, Mods: gpucontext.ModShift, Pressed: true})
 		if !called {
 			t.Fatal("OnKeyPress callback was not called")
 		}
@@ -54,7 +54,7 @@ func TestEventSourceCallbackRegistration(t *testing.T) {
 			got = ev
 		})
 		adapter := es.(*eventSourceAdapter)
-		adapter.dispatchKeyRelease(gpucontext.KeyA, gpucontext.ModShift)
+		adapter.dispatchKeyRelease(gpucontext.KeyEvent{Key: gpucontext.KeyA, Mods: gpucontext.ModShift})
 		if !called {
 			t.Fatal("OnKeyRelease callback was not called")
 		}
@@ -173,8 +173,8 @@ func TestEventSourceNilCallbacks(t *testing.T) {
 
 	// These should not panic
 	t.Run("NilCallbacks", func(t *testing.T) {
-		adapter.dispatchKeyPress(gpucontext.KeyA, 0)
-		adapter.dispatchKeyRelease(gpucontext.KeyA, 0)
+		adapter.dispatchKeyPress(gpucontext.KeyEvent{Key: gpucontext.KeyA, Pressed: true})
+		adapter.dispatchKeyRelease(gpucontext.KeyEvent{Key: gpucontext.KeyA})
 		adapter.dispatchTextInput("test")
 		adapter.dispatchPointerEvent(gpucontext.PointerEvent{PointerType: gpucontext.PointerTypeMouse})
 		adapter.dispatchScrollEventDetailed(gpucontext.ScrollEvent{})

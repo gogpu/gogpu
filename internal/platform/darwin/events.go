@@ -197,6 +197,15 @@ func GetCharacters(event ID) ID {
 	return event.Send(selectors.characters)
 }
 
+// GetModifierFlags returns the NSEvent modifier flags of an event.
+func GetModifierFlags(event ID) NSEventModifierFlags {
+	if event.IsNil() {
+		return 0
+	}
+	initSelectors()
+	return NSEventModifierFlags(event.GetUint64(selectors.modifierFlags))
+}
+
 // NSStringLength returns the length of an NSString.
 func NSStringLength(nsstr ID) uint64 {
 	if nsstr.IsNil() {

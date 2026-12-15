@@ -270,6 +270,7 @@ type mockXKBHandle struct {
 	mu               sync.Mutex
 	ready            bool
 	result           string
+	oneSym           uint32
 	lastGroup        uint32
 	updateMaskCalled int
 	setKeymapFD      int
@@ -286,6 +287,18 @@ func (m *mockXKBHandle) KeyGetComposedUtf8(keycode uint32) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.result
+}
+
+func (m *mockXKBHandle) KeyGetUtf8(keycode uint32) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.result
+}
+
+func (m *mockXKBHandle) KeyGetOneSym(uint32) uint32 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.oneSym
 }
 
 func (m *mockXKBHandle) UpdateMask(modsDepressed, modsLatched, modsLocked, layoutDepressed, layoutLatched, layoutLocked uint32) {
@@ -331,7 +344,11 @@ func dispatchKeyWithXKB(w *waylandWindow, keycode uint32, mods gpucontext.Modifi
 	}
 
 	gpuKey := evdevToKey(keycode)
-	w.dispatchKeyEvent(gpuKey, w.getModifiers(), pressed)
+	layoutText := ""
+	if pressed {
+		layoutText = w.layoutTextForKey(keycode)
+	}
+	w.dispatchKeyEvent(gpuKey, w.getModifiers(), pressed, layoutText)
 
 	// Character dispatch on press only, no modifier filtering.
 	// xkbcommon handles AltGr (Level3) correctly.

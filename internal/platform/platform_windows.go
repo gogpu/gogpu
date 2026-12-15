@@ -662,6 +662,12 @@ type windowsPlatform struct {
 	menuMu      sync.Mutex
 	pendingMenu []MenuItem
 	hMenu       windows.Handle
+
+	// preKeyLayoutText is the LayoutText read in PollEvents for the key-down
+	// message being dispatched; wndProc consumes it. PollEvents and wndProc run
+	// on the window thread, so no lock is needed.
+	preKeyLayoutText string
+	preKeyLayoutSet  bool
 }
 
 // Global instance for window procedure callback
@@ -1360,8 +1366,26 @@ func (p *windowsPlatform) PollEvents() Event {
 		if ret == 0 {
 			break
 		}
+		// A dead key's own layout text is read before TranslateMessage arms the
+		// dead-key state: once armed, the key would compose with itself. Every
+		// other key is read after TranslateMessage has consumed a pending dead
+		// key, so its text is not the committed composition.
+		isKeyDown := p.polledMessage.message == wmKeydown || p.polledMessage.message == wmSysKeydown
+		if isKeyDown {
+			if text, ok := preTranslateLayoutText(p.polledMessage.wParam, p.polledMessage.lParam); ok {
+				p.preKeyLayoutText = text
+				p.preKeyLayoutSet = true
+			}
+		}
 		syscall.SyscallN(procTranslateMessage.Addr(), uintptr(unsafe.Pointer(&p.polledMessage)))
+		if isKeyDown && !p.preKeyLayoutSet {
+			p.preKeyLayoutText = layoutTextForKey(p.polledMessage.wParam, p.polledMessage.lParam)
+			p.preKeyLayoutSet = true
+		}
 		syscall.SyscallN(procDispatchMessageW.Addr(), uintptr(unsafe.Pointer(&p.polledMessage)))
+		if isKeyDown {
+			p.preKeyLayoutSet = false
+		}
 	}
 
 	// If an IME ended without a post-END WM_CHAR result, terminate the pending
@@ -2150,12 +2174,12 @@ func (w *win32Window) dispatchScrollEvent(ev gpucontext.ScrollEvent) {
 	w.platform.queueEvent(Event{WindowID: w.id, Type: EventScroll, Scroll: ev})
 }
 
-func (w *win32Window) dispatchKeyEvent(key gpucontext.Key, mods gpucontext.Modifiers, pressed bool) {
+func (w *win32Window) dispatchKeyEvent(key gpucontext.Key, mods gpucontext.Modifiers, pressed bool, layoutText string) {
 	evType := EventKeyDown
 	if !pressed {
 		evType = EventKeyUp
 	}
-	w.platform.queueEvent(Event{WindowID: w.id, Type: evType, Key: key, Mods: mods})
+	w.platform.queueEvent(Event{WindowID: w.id, Type: evType, Key: key, Mods: mods, Payload: keyEventPayload(layoutText)})
 }
 
 // Virtual key code constants for keyboard handling.
@@ -2341,6 +2365,167 @@ var keyByScancode = map[uintptr]gpucontext.Key{
 
 // getKeyState calls GetKeyState to check if a key is pressed.
 var procGetKeyState = user32.NewProc("GetKeyState")
+
+var (
+	procToUnicodeEx       = user32.NewProc("ToUnicodeEx")
+	procGetKeyboardLayout = user32.NewProc("GetKeyboardLayout")
+)
+
+// toUnicodeKeepKeyboardState is ToUnicodeEx's flag that keeps a translation
+// from arming a dead key, so reading LayoutText leaves the message pump's
+// dead-key state alone.
+const toUnicodeKeepKeyboardState = 4
+
+// mapVKToVSCEx is MapVirtualKeyExW's MAPVK_VK_TO_VSC_EX: a virtual key to its
+// scan code pair for the layout.
+const mapVKToVSCEx = 4
+
+var procMapVirtualKeyEx = user32.NewProc("MapVirtualKeyExW")
+
+// layoutKeyState builds the ToUnicodeEx key-state table for layout text: one
+// high bit (0x80) marks a held key and the low bit (0x01) marks Caps Lock and
+// Num Lock toggled. Shift applies; Ctrl and Alt stay clear so shortcut
+// modifiers are ignored — except that a layout with an AltGr (level-3) plane
+// gets Ctrl+Alt held when AltGr is pressed, the way Windows reports AltGr.
+func layoutKeyState(shiftDown, capsLock, numLock, altGrPressed, layoutAltGr bool) [256]byte {
+	var state [256]byte
+	if shiftDown {
+		state[vkShift] = 0x80
+	}
+	if capsLock {
+		state[vkCapital] = 0x01
+	}
+	if numLock {
+		state[vkNumLock] = 0x01
+	}
+	if altGrPressed && layoutAltGr {
+		state[vkControl] = 0x80
+		state[vkMenu] = 0x80
+	}
+	return state
+}
+
+// layoutTextForKey answers LayoutText for a key-down message: the text the
+// active keyboard layout prints on the key with Shift and Caps Lock applied
+// and Ctrl and Alt ignored — except that AltGr (right Alt, or Ctrl+Alt, the
+// way Windows reports it) stays the layout's level-3 modifier on layouts that
+// have one. A dead key answers its spacing character; a key with no layout
+// text (F-keys, modifiers) answers "".
+func layoutTextForKey(virtualKey, lParam uintptr) string {
+	hkl, _, _ := procGetKeyboardLayout.Call(0)
+	state := layoutStateForKey(hkl)
+	text, _ := translateLayoutKey(virtualKey, (lParam>>16)&0xFF, &state, hkl)
+	return text
+}
+
+// layoutStateForKey builds the key-state table for the current keyboard state
+// under layout hkl.
+func layoutStateForKey(hkl uintptr) [256]byte {
+	shift, _, _ := procGetKeyState.Call(uintptr(vkShift))
+	caps, _, _ := procGetKeyState.Call(uintptr(vkCapital))
+	num, _, _ := procGetKeyState.Call(uintptr(vkNumLock))
+	ctrl, _, _ := procGetKeyState.Call(uintptr(vkControl))
+	alt, _, _ := procGetKeyState.Call(uintptr(vkMenu))
+	rightAlt, _, _ := procGetKeyState.Call(uintptr(vkRMenu))
+	altGrPressed := int16(rightAlt) < 0 || (int16(ctrl) < 0 && int16(alt) < 0)
+	layoutAltGr := false
+	if altGrPressed {
+		layoutAltGr = layoutHasAltGr(hkl)
+	}
+	return layoutKeyState(int16(shift) < 0, caps&1 != 0, num&1 != 0, altGrPressed, layoutAltGr)
+}
+
+// translateLayoutKey translates one key through the layout hkl without arming
+// a dead key. dead reports a dead key; its spacing character, when the layout
+// has one, is the translated text.
+func translateLayoutKey(virtualKey, scancode uintptr, state *[256]byte, hkl uintptr) (string, bool) {
+	var buf [8]uint16
+	n, _, _ := procToUnicodeEx.Call(virtualKey, scancode,
+		uintptr(unsafe.Pointer(&state[0])),
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(len(buf)), toUnicodeKeepKeyboardState, hkl)
+	count := int32(n)
+	if count == 0 {
+		return "", false
+	}
+	if count < 0 {
+		// A dead key: its spacing character is in the buffer.
+		return syscall.UTF16ToString(buf[:1]), true
+	}
+	if count > int32(len(buf)) {
+		count = int32(len(buf))
+	}
+	return syscall.UTF16ToString(buf[:count]), false
+}
+
+// preTranslateLayoutText reads LayoutText for a dead key before
+// TranslateMessage arms the dead-key state. Once armed, a dead key qualifies
+// a second translation instead of answering its own spacing character. ok is
+// false for every other key, whose text is read after TranslateMessage has
+// consumed any pending dead key for the committed character.
+func preTranslateLayoutText(virtualKey, lParam uintptr) (text string, ok bool) {
+	hkl, _, _ := procGetKeyboardLayout.Call(0)
+	state := layoutStateForKey(hkl)
+	text, dead := translateLayoutKey(virtualKey, (lParam>>16)&0xFF, &state, hkl)
+	if !dead {
+		return "", false
+	}
+	return text, true
+}
+
+// layoutAltGrCache holds layoutHasAltGr answers by HKL.
+var layoutAltGrCache sync.Map // map[uintptr]bool
+
+// layoutProbeKeys are the virtual keys whose Ctrl+Alt translation is compared
+// with the plain layout text to detect a level-3 (AltGr) plane: digits,
+// letters and the OEM keys where AltGr characters live.
+var layoutProbeKeys = [...]uintptr{
+	0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39,
+	0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A,
+	0x4B, 0x4C, 0x4D, 0x4E, 0x4F, 0x50, 0x51, 0x52, 0x53, 0x54,
+	0x55, 0x56, 0x57, 0x58, 0x59, 0x5A,
+	0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xC0,
+	0xDB, 0xDC, 0xDD, 0xDE, 0xDF, 0xE2,
+}
+
+// layoutHasAltGr reports whether the layout hkl has a level-3 (AltGr) plane:
+// some key translates differently with Ctrl+Alt held than without. A layout
+// without one (US) keeps Ctrl and Alt as shortcut modifiers, so AltGr must
+// not turn its translation into an undefined combination.
+func layoutHasAltGr(hkl uintptr) bool {
+	if cached, ok := layoutAltGrCache.Load(hkl); ok {
+		return cached.(bool)
+	}
+	has := false
+	var base, shift, ctrlAlt, shiftCtrlAlt [256]byte
+	shift[vkShift] = 0x80
+	ctrlAlt[vkControl] = 0x80
+	ctrlAlt[vkMenu] = 0x80
+	shiftCtrlAlt[vkShift] = 0x80
+	shiftCtrlAlt[vkControl] = 0x80
+	shiftCtrlAlt[vkMenu] = 0x80
+	for _, vk := range layoutProbeKeys {
+		scancode, _, _ := procMapVirtualKeyEx.Call(vk, mapVKToVSCEx, hkl)
+		if scancode == 0 {
+			continue
+		}
+		plain, _ := translateLayoutKey(vk, scancode, &base, hkl)
+		if plain == "" {
+			continue
+		}
+		if alt, _ := translateLayoutKey(vk, scancode, &ctrlAlt, hkl); alt != "" && alt != plain {
+			has = true
+			break
+		}
+		plainShift, _ := translateLayoutKey(vk, scancode, &shift, hkl)
+		if alt, _ := translateLayoutKey(vk, scancode, &shiftCtrlAlt, hkl); alt != "" && alt != plainShift {
+			has = true
+			break
+		}
+	}
+	layoutAltGrCache.Store(hkl, has)
+	return has
+}
 
 // getKeyModifiers returns the current keyboard modifier state.
 func getKeyModifiers() gpucontext.Modifiers {
@@ -3227,8 +3412,14 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 		}
 		mods := getKeyModifiers()
 
-		// Dispatch keyboard event
-		w.dispatchKeyEvent(key, mods, true)
+		// Dispatch keyboard event with the layout text PollEvents read for this
+		// message (a dead key's is read before TranslateMessage arms it).
+		layoutText := layoutTextForKey(wParam, lParam)
+		if p.preKeyLayoutSet {
+			layoutText = p.preKeyLayoutText
+			p.preKeyLayoutSet = false
+		}
+		w.dispatchKeyEvent(key, mods, true, layoutText)
 
 		// For WM_SYSKEYDOWN: let DefWindowProc handle Alt+F4, Alt+Tab
 		// but suppress menu activation on Alt alone
@@ -3254,7 +3445,7 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 		mods := getKeyModifiers()
 
 		// Dispatch keyboard event
-		w.dispatchKeyEvent(key, mods, false)
+		w.dispatchKeyEvent(key, mods, false, "")
 
 		// For WM_SYSKEYUP: suppress menu activation
 		return 0

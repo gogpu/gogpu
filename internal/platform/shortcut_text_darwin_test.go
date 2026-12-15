@@ -24,7 +24,7 @@ func TestMacShortcutAndTextDispatch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := &darwinWindow{id: windowID, events: eventqueue.New[Event](8), modifiers: tc.mods}
-			w.dispatchKeyEvent(gpucontext.KeyO, w.modifiers, true)
+			w.dispatchKeyEvent(gpucontext.KeyO, w.modifiers, true, "")
 			w.dispatchCharacters([]byte(tc.text + "\x00"))
 
 			key, ok := w.events.Pop()

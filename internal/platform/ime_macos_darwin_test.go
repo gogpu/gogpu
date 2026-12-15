@@ -83,14 +83,14 @@ func TestMacIMECompositionCommitAndCancelEvents(t *testing.T) {
 		got[1].Type != EventIMECompositionUpdate || got[2].Type != EventIMECompositionUpdate {
 		t.Fatalf("composition events = %#v, want start and two updates", got)
 	}
-	if got[1].IME == nil || got[1].IME.State.CompositionText != "你😀" ||
-		got[1].IME.State.Cursor != (gpucontext.IMETextRange{Start: 3, End: 7}) {
-		t.Fatalf("first composition update = %+v", got[1].IME)
+	if got[1].IMEPayload() == nil || got[1].IMEPayload().State.CompositionText != "你😀" ||
+		got[1].IMEPayload().State.Cursor != (gpucontext.IMETextRange{Start: 3, End: 7}) {
+		t.Fatalf("first composition update = %+v", got[1].IMEPayload())
 	}
 
 	w.handleMacInsertText(macIMEString(t, "你好"), ^uintptr(0), ^uintptr(0))
 	got = popMacIMEEvents(w)
-	if len(got) != 1 || got[0].Type != EventIMECompositionEnd || got[0].IME == nil || got[0].IME.Committed != "你好" {
+	if len(got) != 1 || got[0].Type != EventIMECompositionEnd || got[0].IMEPayload() == nil || got[0].IMEPayload().Committed != "你好" {
 		t.Fatalf("commit events = %#v, want one composition end with committed text", got)
 	}
 
@@ -142,7 +142,7 @@ func TestMacIMECommitAndCommandInOneKey(t *testing.T) {
 	}
 	w.handleMacIMECommand()
 	got := popMacIMEEvents(w)
-	if !w.imeKey.consumed || len(got) != 1 || got[0].Type != EventIMECompositionEnd || got[0].IME.Committed != "한" {
+	if !w.imeKey.consumed || len(got) != 1 || got[0].Type != EventIMECompositionEnd || got[0].IMEPayload().Committed != "한" {
 		t.Fatalf("commit then command: consumed=%v events=%#v", w.imeKey.consumed, got)
 	}
 }
@@ -339,9 +339,9 @@ func TestMacIMEAppKitCallbackToPlatformEventsE2E(t *testing.T) {
 		preedit.Release()
 		got := popMacIMEEvents(w)
 		if len(got) != 2 || got[0].Type != EventIMECompositionStart ||
-			got[1].Type != EventIMECompositionUpdate || got[1].IME == nil ||
-			got[1].IME.State.CompositionText != "かな" ||
-			got[1].IME.State.Cursor != (gpucontext.IMETextRange{Start: 6, End: 6}) {
+			got[1].Type != EventIMECompositionUpdate || got[1].IMEPayload() == nil ||
+			got[1].IMEPayload().State.CompositionText != "かな" ||
+			got[1].IMEPayload().State.Cursor != (gpucontext.IMETextRange{Start: 6, End: 6}) {
 			t.Fatalf("native preedit events = %#v, want start and UTF-8 update", got)
 		}
 
@@ -353,8 +353,8 @@ func TestMacIMEAppKitCallbackToPlatformEventsE2E(t *testing.T) {
 			commit.ID(), [2]uintptr{^uintptr(0), ^uintptr(0)})
 		commit.Release()
 		got = popMacIMEEvents(w)
-		if len(got) != 1 || got[0].Type != EventIMECompositionEnd || got[0].IME == nil ||
-			got[0].IME.Committed != "仮名" {
+		if len(got) != 1 || got[0].Type != EventIMECompositionEnd || got[0].IMEPayload() == nil ||
+			got[0].IMEPayload().Committed != "仮名" {
 			t.Fatalf("native commit events = %#v, want exactly one committed IME event", got)
 		}
 
