@@ -101,22 +101,23 @@ func TestLayoutTextForKeyXKB_US(t *testing.T) {
 	const keycodeA uint8 = 38 // evdev 30 + 8
 
 	for _, tc := range []struct {
-		name string
-		mask uint32
-		mods gpucontext.Modifiers
-		want string
+		name      string
+		depressed uint32
+		locked    uint32
+		mods      gpucontext.Modifiers
+		want      string
 	}{
-		{"plain A", 0, 0, "a"},
-		{"Shift A", 1 << uint(idx.Shift), gpucontext.ModShift, "A"},
-		{"Caps Lock A", 1 << uint(idx.CapsLock), gpucontext.ModCapsLock, "A"},
-		{"Shift+Caps Lock A", 1<<uint(idx.Shift) | 1<<uint(idx.CapsLock), gpucontext.ModShift | gpucontext.ModCapsLock, "a"},
-		{"Ctrl+A is not transformed", 1 << uint(idx.Control), gpucontext.ModControl, "a"},
-		{"Ctrl+Shift A", 1<<uint(idx.Control) | 1<<uint(idx.Shift), gpucontext.ModControl | gpucontext.ModShift, "A"},
-		{"Alt+A is ignored", 1 << uint(idx.Alt), gpucontext.ModAlt, "a"},
-		{"Super+A is ignored", 1 << uint(idx.Super), gpucontext.ModSuper, "a"},
+		{"plain A", 0, 0, 0, "a"},
+		{"Shift A", 1 << uint(idx.Shift), 0, gpucontext.ModShift, "A"},
+		{"Caps Lock A", 0, 1 << uint(idx.CapsLock), gpucontext.ModCapsLock, "A"},
+		{"Shift+Caps Lock A", 1 << uint(idx.Shift), 1 << uint(idx.CapsLock), gpucontext.ModShift | gpucontext.ModCapsLock, "a"},
+		{"Ctrl+A is not transformed", 1 << uint(idx.Control), 0, gpucontext.ModControl, "a"},
+		{"Ctrl+Shift A", 1<<uint(idx.Control) | 1<<uint(idx.Shift), 0, gpucontext.ModControl | gpucontext.ModShift, "A"},
+		{"Alt+A is ignored", 1 << uint(idx.Alt), 0, gpucontext.ModAlt, "a"},
+		{"Super+A is ignored", 1 << uint(idx.Super), 0, gpucontext.ModSuper, "a"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			handle.UpdateMask(tc.mask, 0, 0, 0, 0, 0)
+			handle.UpdateMask(tc.depressed, 0, tc.locked, 0, 0, 0)
 			if got := layoutTextForKey(keycodeA, tc.mods, false, 0, handle, nil, false); got != tc.want {
 				t.Errorf("layoutTextForKey(A, %v) = %q, want %q", tc.mods, got, tc.want)
 			}

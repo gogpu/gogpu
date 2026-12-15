@@ -489,6 +489,31 @@ func LayoutTextForKey(keyCode uint16, flags NSEventModifierFlags) string {
 	return text
 }
 
+// layoutTextFromInputSourceIDs translates keyCode through the first installed
+// input source whose identifier is one of ids. ok is false when none of them
+// is installed or the source has no layout data.
+func layoutTextFromInputSourceIDs(ids []string, keyCode uint16, flags NSEventModifierFlags) (text string, dead bool, ok bool) {
+	if err := initKeyboardLayout(); err != nil {
+		return "", false, false
+	}
+	source, owner, found := findInputSource(ids...)
+	if !found {
+		return "", false, false
+	}
+	defer releaseCF(owner)
+	return layoutTextFromSource(source, keyCode, flags)
+}
+
+// LayoutTextForInputSourceID translates keyCode through the installed
+// keyboard layout with the given input-source identifier (for example
+// "com.apple.keylayout.US" or "com.apple.keylayout.Spanish-ISO") without
+// switching the active input source. It reports dead for a key that starts a
+// dead-key sequence; ok is false when that input source is not installed or
+// has no layout data.
+func LayoutTextForInputSourceID(id string, keyCode uint16, flags NSEventModifierFlags) (text string, dead bool, ok bool) {
+	return layoutTextFromInputSourceIDs([]string{id}, keyCode, flags)
+}
+
 // LayoutTextForLanguage translates keyCode through the keyboard layout that
 // serves language (e.g. "es") without switching the active input source. It
 // reports dead for a key that starts a dead-key sequence; ok is false when
@@ -501,11 +526,8 @@ func LayoutTextForLanguage(language string, keyCode uint16, flags NSEventModifie
 	// Spanish layout is the ISO one, and the language lookup can answer a
 	// different layout when no Spanish source is enabled.
 	if strings.EqualFold(language, "es") {
-		if source, owner, found := findInputSource("com.apple.keylayout.Spanish-ISO", "com.apple.keylayout.Spanish"); found {
-			defer releaseCF(owner)
-			return layoutTextFromSource(source, keyCode, flags)
-		}
-		return "", false, false
+		return layoutTextFromInputSourceIDs(
+			[]string{"com.apple.keylayout.Spanish-ISO", "com.apple.keylayout.Spanish"}, keyCode, flags)
 	}
 	cstr := make([]byte, len(language)+1)
 	copy(cstr, language)
