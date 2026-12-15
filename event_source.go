@@ -15,8 +15,8 @@ type eventSourceAdapter struct {
 	app *App
 
 	// Registered callbacks for EventSource
-	onKeyPress             func(gpucontext.Key, gpucontext.Modifiers)
-	onKeyRelease           func(gpucontext.Key, gpucontext.Modifiers)
+	onKeyPress             func(gpucontext.KeyEvent)
+	onKeyRelease           func(gpucontext.KeyEvent)
 	onTextInput            func(string)
 	onMouseMove            func(float64, float64)
 	onMousePress           func(gpucontext.MouseButton, float64, float64)
@@ -46,13 +46,16 @@ type eventSourceAdapter struct {
 	gestureRecognizer *GestureRecognizer
 }
 
-// OnKeyPress registers a callback for key press events.
-func (e *eventSourceAdapter) OnKeyPress(fn func(gpucontext.Key, gpucontext.Modifiers)) {
+// OnKeyPress registers a callback for key press events. The KeyEvent has
+// Pressed = true; LayoutText is left empty until the platform backends supply
+// it.
+func (e *eventSourceAdapter) OnKeyPress(fn func(gpucontext.KeyEvent)) {
 	e.onKeyPress = fn
 }
 
-// OnKeyRelease registers a callback for key release events.
-func (e *eventSourceAdapter) OnKeyRelease(fn func(gpucontext.Key, gpucontext.Modifiers)) {
+// OnKeyRelease registers a callback for key release events. The KeyEvent has
+// Pressed = false and an empty LayoutText.
+func (e *eventSourceAdapter) OnKeyRelease(fn func(gpucontext.KeyEvent)) {
 	e.onKeyRelease = fn
 }
 
@@ -200,8 +203,8 @@ var _ gpucontext.IMEEventSource = (*eventSourceAdapter)(nil)
 //	app.OnDraw(func(ctx *gogpu.Context) {
 //	    // Get event source for UI
 //	    events := app.EventSource()
-//	    events.OnKeyPress(func(key gpucontext.Key, mods gpucontext.Modifiers) {
-//	        // Handle key press
+//	    events.OnKeyPress(func(ev gpucontext.KeyEvent) {
+//	        // Handle key press (ev.Key, ev.Mods)
 //	    })
 //	})
 //
@@ -252,14 +255,14 @@ func (a *App) Input() *input.State {
 // dispatchKeyPress dispatches a key press event to registered callbacks.
 func (e *eventSourceAdapter) dispatchKeyPress(key gpucontext.Key, mods gpucontext.Modifiers) {
 	if e.onKeyPress != nil {
-		e.onKeyPress(key, mods)
+		e.onKeyPress(gpucontext.KeyEvent{Key: key, Mods: mods, Pressed: true})
 	}
 }
 
 // dispatchKeyRelease dispatches a key release event to registered callbacks.
 func (e *eventSourceAdapter) dispatchKeyRelease(key gpucontext.Key, mods gpucontext.Modifiers) {
 	if e.onKeyRelease != nil {
-		e.onKeyRelease(key, mods)
+		e.onKeyRelease(gpucontext.KeyEvent{Key: key, Mods: mods, Pressed: false})
 	}
 }
 

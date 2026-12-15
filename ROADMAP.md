@@ -25,10 +25,10 @@ Our goal is to become the **reference graphics ecosystem** for Go — comparable
 
 ---
 
-## Current State: v0.56.1
+## Current State: v0.56.2
 
 ✅ **Production-ready** with full feature set:
-- **Go 1.27 floor + wgpu v0.35.9** — `go.mod` at `go 1.27.0` (Go 1.25 is out of support); deps wgpu v0.35.9 (naga v0.22.9), gpucontext v0.32.2, gputypes v0.9.3, goffi v0.6.9; CI runs the newest Go (`stable`), the `go.mod` minimum, and the README parity check
+- **Go 1.27 floor + wgpu v0.35.9** — `go.mod` at `go 1.27.0` (Go 1.25 is out of support); deps wgpu v0.35.9 (naga v0.22.9), gpucontext v0.32.3, gputypes v0.9.3, goffi v0.6.9; CI runs the newest Go (`stable`), the `go.mod` minimum, and the README parity check
 - **Raw mouse motion in locked mode** (#618, @cssbruno) — `App.SetRawMouseMotion(true)`: unaccelerated deltas on X11 (XInput2 `XI_RawMotion`) and Wayland (`zwp_relative_pointer_v1` `dx_unaccel`); off by default; Windows/macOS follow in #620
 - **OS file-drag enter/move/leave** (#506, @sogonov) — `App.OnDragEnter`, `OnDragMove`, `OnDragLeave` on all desktop platforms
 - **Wayland layer surfaces** (#507, @darkliquid) — `Config.WithLayerShell` (`zwlr_layer_shell_v1`): panels, overlays, wallpapers, launchers
@@ -108,6 +108,7 @@ Our goal is to become the **reference graphics ecosystem** for Go — comparable
 
 | Version | Date | Key Changes |
 |---------|------|-------------|
+| **v0.56.2** | 2026-12-15 | **gpucontext v0.32.3 compatibility**: `EventSource.OnKeyPress`/`OnKeyRelease` take `gpucontext.KeyEvent` (`LayoutText` populated in the following layout-text release), restoring the build with gpucontext v0.32.3 (g3d v0.1.13). Also `Config.RequiredFeatures` (#510 @dvoyni), X11 `Maximize`/`IsMaximized` via `_NET_WM_STATE` (#498). deps gpucontext v0.32.3, wgpu v0.35.9. |
 | **v0.56.1** | 2026-12-15 | **Go 1.27 floor + wgpu v0.35.9** (naga v0.22.9, gpucontext v0.32.2, gputypes v0.9.3, goffi v0.6.9). Raw mouse motion in locked mode on X11/Wayland (#618 @cssbruno); OS file-drag enter/move/leave (#506 @sogonov); Wayland layer surfaces (#507 @darkliquid); `Config.StartHidden` (#573 @janearc). Fixed: X11 `Minimize` + 0x0, Windows 0x0 and Vulkan surface for minimized windows (#619, #601, #596), macOS Command shortcuts typing their letter (#617 @janearc), Wayland `RequestSize` geometry (#609) and continuous-mode spin (#613), `RenderToImage` from `OnDraw` (#615), `StartAnimation` before `Run` (#621), X11 cursor lock at fractional scale (#623). CI: API golden and vet-all-targets gates. |
 | **v0.56.0** | 2026-11-26 | **GPU loss callbacks + error identity** — `OnSurfaceLost`/`OnDeviceLost`, `Run` returns the device-loss error; one root sentinel block, identity wired end to end. **Breaking**: `ErrWindowClosed`, `ErrPlatformNotSupported`, `ErrNotImplemented` removed (nothing could return them). Linux dead keys/Compose (#562 @dvoyni). Fixes: macOS Zoom deadlock (#559), Wayland wheel notch (#563), Wayland second window (#564), Windows window class lifetime (#586). deps gpucontext v0.32.1, wgpu v0.35.6. |
 | **v0.55.0** | 2026-11-23 | **IME on Windows and macOS** (#560 @lkmavi; Windows backend based on #462 @besmpl; Linux to follow #331). **Breaking**: legacy backend/provider API removed (#458) with migration. Textured quads share the frame encoder (#461). Fixes: pre-1607 Windows startup (#472), Wayland input stall (ui#240), `EventSource.OnResize`. deps wgpu v0.35.5, gputypes v0.9.2, naga v0.22.7. |
@@ -299,7 +300,7 @@ Surface-based lifecycle for desktop + mobile + web + headless. Replaces "primary
 
 | Component | Version | Description |
 |-----------|---------|-------------|
-| **gogpu/gogpu** | v0.56.1 | GPU application framework, windowing, multi-window, damage-aware present |
+| **gogpu/gogpu** | v0.56.2 | GPU application framework, windowing, multi-window, damage-aware present |
 | **gogpu/wgpu** | v0.35.9 | Pure Go WebGPU (Vulkan, Metal, DX12, GLES, Software) |
 | **gogpu/naga** | v0.22.9 | Shader compiler (WGSL → SPIR-V/MSL/GLSL/HLSL/DXIL) |
 | **gogpu/gg** | v0.52.5 | 2D graphics with GPU acceleration, Vello compute, scene renderer |

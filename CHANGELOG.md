@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.56.2] - 2026-12-15
+
+### Added
+
+- **`Config.RequiredFeatures` and `Config.WithRequiredFeatures(features gputypes.Features)`** (#510, by @dvoyni).
+  The optional device features the app asks for, passed to `Adapter.RequestDevice`; before, the device was
+  created with no optional features, so a consumer reaching for one through `DeviceProvider` could not use it.
+  The zero value asks for none, so existing apps are unchanged. A failed request names the features asked for,
+  those the adapter lacks and those it supports.
+
+### Changed
+
+- **gpucontext v0.32.3: `EventSource.OnKeyPress` and `OnKeyRelease` take `gpucontext.KeyEvent`.** The
+  event-source adapter now maps the callbacks to the canonical `KeyEvent` (`Key`, `Mods`, and `Pressed` set to
+  true/false); `LayoutText` is empty for now, which the contract allows where the platform does not report it.
+  `Window.SetOnKeyPress` and `SetOnKeyRelease` keep their `(gpucontext.Key, gpucontext.Modifiers)` signatures.
+  The examples use the new callbacks. This is a compatibility PATCH: gogpu v0.56.1 with gpucontext v0.32.3
+  (for example through g3d v0.1.13) failed to compile in the adapter, and this release restores that pairing.
+  Populating `LayoutText` follows in a separate release.
+
+  Migration:
+
+  ```go
+  // before
+  events.OnKeyPress(func(key gpucontext.Key, mods gpucontext.Modifiers) { /* ... */ })
+  // after (gpucontext v0.32.3+)
+  events.OnKeyPress(func(ev gpucontext.KeyEvent) { /* ev.Key, ev.Mods */ })
+  ```
+
+### Fixed
+
+- **X11 `Maximize` and `IsMaximized` through `_NET_WM_STATE`** (#498). `Window.Maximize` sends the EWMH
+  `_NET_WM_STATE` add/remove client message with `_NET_WM_STATE_MAXIMIZED_VERT`/`_NET_WM_STATE_MAXIMIZED_HORZ`,
+  toggling on the current state; `IsMaximized` reports true when both atoms are set. The call reads the
+  property back from the X server; the window manager's own response is not asserted.
+
 ## [0.56.1] - 2026-12-15
 
 ### Added

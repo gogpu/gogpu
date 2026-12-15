@@ -76,11 +76,11 @@ func main() {
 		ime.OnIMECanceled(func() { mu.Lock(); defer mu.Unlock(); preedit = ""; last = "composition canceled"; app.RequestRedraw() })
 		ime.OnIMEDisabled(func() { mu.Lock(); defer mu.Unlock(); preedit = ""; last = "IME disabled"; app.RequestRedraw() })
 	}
-	ev.OnKeyPress(func(k gpucontext.Key, mods gpucontext.Modifiers) {
-		log.Printf("[IME app] key=%v mods=%v", k, mods)
+	ev.OnKeyPress(func(ke gpucontext.KeyEvent) {
+		log.Printf("[IME app] key=%v mods=%v", ke.Key, ke.Mods)
 		mu.Lock()
 		defer mu.Unlock()
-		switch k {
+		switch ke.Key {
 		case gpucontext.KeyTab:
 			focused = !focused
 			app.SetIMEEnabled(focused)
