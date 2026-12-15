@@ -422,7 +422,7 @@ func layoutTextFromSource(inputSource unsafe.Pointer, keyCode uint16, flags NSEv
 		virtualKey   = keyCode
 		keyAction    = uint16(ucKeyActionDown)
 		keyboardType = uint32(kbdType)
-		options      = uint32(ucKeyTranslateNoDeadKeysMask)
+		options      = uint32(0) // 0 lets UCKeyTranslate report dead-key starts
 		maxStringLen = uint64(layoutTextMaxUTF16)
 		unicodeBuf   [layoutTextMaxUTF16]uint16
 		status       int32
@@ -446,10 +446,27 @@ func layoutTextFromSource(inputSource unsafe.Pointer, keyCode uint16, flags NSEv
 		unsafe.Pointer(&status), args[:]); err != nil || status != 0 {
 		return "", false, true
 	}
-	if actualLength == 0 || actualLength > layoutTextMaxUTF16 {
-		return "", deadKeyState != 0, true
+	dead = deadKeyState != 0
+	if dead && actualLength == 0 {
+		// A dead key started a sequence with no output. Translating it again
+		// with a fresh state and kUCKeyTranslateNoDeadKeysMask answers its
+		// spacing text (when the layout has one) without arming any state:
+		// the mask prevents setting a new dead-key state, and the state is a
+		// local variable, so the next call starts clean.
+		deadKeyState = 0
+		actualLength = 0
+		options = ucKeyTranslateNoDeadKeysMask
+		if _, err := ffi.CallFunction(layoutFFI.cifKeyTranslate, layoutFFI.ucKeyTranslate,
+			unsafe.Pointer(&status), args[:]); err != nil || status != 0 ||
+			actualLength > layoutTextMaxUTF16 {
+			return "", true, true
+		}
+		return layoutTextFromUTF16(unicodeBuf[:actualLength]), true, true
 	}
-	return layoutTextFromUTF16(unicodeBuf[:actualLength]), deadKeyState != 0, true
+	if actualLength == 0 || actualLength > layoutTextMaxUTF16 {
+		return "", dead, true
+	}
+	return layoutTextFromUTF16(unicodeBuf[:actualLength]), dead, true
 }
 
 // LayoutTextForKey answers the LayoutText of a key event: the text the active
