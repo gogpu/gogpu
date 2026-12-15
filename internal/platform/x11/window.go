@@ -724,21 +724,49 @@ func (c *Connection) SetFullscreen(window ResourceID, fullscreen bool, atoms *St
 		action, uint32(atoms.NetWMStateFullscreen), 0, 0, 0)
 }
 
+// _NET_WM_STATE ClientMessage actions (EWMH 1.3.1).
+const (
+	netWMStateRemove uint32 = 0 // _NET_WM_STATE_REMOVE
+	netWMStateAdd    uint32 = 1 // _NET_WM_STATE_ADD
+)
+
+// maximizeStateRequest encodes the _NET_WM_STATE SendEvent that adds or
+// removes _NET_WM_STATE_MAXIMIZED_VERT and _HORZ in one ClientMessage to the
+// root window: data[0] is the action, data[1] and data[2] the two atoms
+// (EWMH 1.3.1).
+func maximizeStateRequest(bo ByteOrder, window, root ResourceID, netWMState Atom, action uint32, vert, horz Atom) []byte {
+	return clientMessageRequest(bo, window, root, netWMState,
+		EventMaskSubstructureNotify|EventMaskSubstructureRedirect,
+		[5]uint32{action, uint32(vert), uint32(horz), 0, 0})
+}
+
+// setMaximizedState sends the _NET_WM_STATE ClientMessage with action for
+// _NET_WM_STATE_MAXIMIZED_VERT and _HORZ. Without the EWMH atoms it does
+// nothing.
+func (c *Connection) setMaximizedState(window ResourceID, atoms *StandardAtoms, action uint32) error {
+	if atoms == nil || atoms.NetWMState == AtomNone ||
+		atoms.NetWMStateMaximizedVert == AtomNone || atoms.NetWMStateMaximizedHorz == AtomNone {
+		return nil
+	}
+	if _, err := c.sendRequest(maximizeStateRequest(c.byteOrder, window, c.RootWindow(), atoms.NetWMState,
+		action, atoms.NetWMStateMaximizedVert, atoms.NetWMStateMaximizedHorz)); err != nil {
+		return fmt.Errorf("x11: SendEvent failed: %w", err)
+	}
+	return nil
+}
+
 // Unmaximize removes _NET_WM_STATE_MAXIMIZED_VERT and _HORZ via a client
 // message so the window manager releases its maximized geometry constraint.
 // Both atoms are sent in one message (data1 + data2) per EWMH spec.
 func (c *Connection) Unmaximize(window ResourceID, atoms *StandardAtoms) error {
-	if atoms.NetWMState == AtomNone {
-		return nil
-	}
-	if atoms.NetWMStateMaximizedVert == AtomNone || atoms.NetWMStateMaximizedHorz == AtomNone {
-		return nil
-	}
-	return c.SendClientMessage(window, c.RootWindow(), atoms.NetWMState,
-		0, // _NET_WM_STATE_REMOVE
-		uint32(atoms.NetWMStateMaximizedVert),
-		uint32(atoms.NetWMStateMaximizedHorz),
-		0, 0)
+	return c.setMaximizedState(window, atoms, netWMStateRemove)
+}
+
+// Maximize adds _NET_WM_STATE_MAXIMIZED_VERT and _HORZ via a client message
+// so the window manager maximizes the window. Both atoms go in one message
+// (data1 + data2) per EWMH spec.
+func (c *Connection) Maximize(window ResourceID, atoms *StandardAtoms) error {
+	return c.setMaximizedState(window, atoms, netWMStateAdd)
 }
 
 // SendClientMessage sends a ClientMessage event to a window with

@@ -2524,13 +2524,54 @@ func (p *Platform) Minimize() {
 	}
 }
 
+// Maximize toggles the window between maximized and restored. It sends
+// _NET_WM_STATE_ADD with _NET_WM_STATE_MAXIMIZED_VERT and _HORZ in one client
+// message, or _NET_WM_STATE_REMOVE when IsMaximized reports the window
+// maximized. Without a window manager nothing happens.
 func (p *Platform) Maximize() {
-	// TODO: Implement using _NET_WM_STATE_MAXIMIZED_VERT/_HORZ
+	w := p.primary
+	if w == nil || p.conn == nil {
+		return
+	}
+	var err error
+	if p.IsMaximized() {
+		err = p.conn.Unmaximize(w.window, p.atoms)
+	} else {
+		err = p.conn.Maximize(w.window, p.atoms)
+	}
+	if err != nil {
+		logger().Warn("x11: Maximize failed", "err", err)
+	}
 }
 
+// IsMaximized reports whether the window manager lists both
+// _NET_WM_STATE_MAXIMIZED_VERT and _HORZ in the window's _NET_WM_STATE
+// property. The property is the source of truth, so a maximize driven by the
+// window manager's title bar reports the same. It is false without the EWMH
+// atoms and when the property cannot be read.
 func (p *Platform) IsMaximized() bool {
-	// TODO: Query _NET_WM_STATE
-	return false
+	w := p.primary
+	if w == nil || p.conn == nil || p.atoms == nil {
+		return false
+	}
+	if p.atoms.NetWMState == AtomNone ||
+		p.atoms.NetWMStateMaximizedVert == AtomNone || p.atoms.NetWMStateMaximizedHorz == AtomNone {
+		return false
+	}
+	data, _, _, err := p.conn.GetProperty(w.window, p.atoms.NetWMState, AtomNone, 0, 64, false)
+	if err != nil {
+		logger().Debug("x11: reading _NET_WM_STATE failed", "err", err)
+		return false
+	}
+	return netWMStateMaximized(p.conn.byteOrder, data, p.atoms)
+}
+
+// netWMStateMaximized reports whether an EWMH _NET_WM_STATE atom list holds
+// both maximized atoms: the window is maximized only when it is maximized
+// along both axes.
+func netWMStateMaximized(bo ByteOrder, data []byte, atoms *StandardAtoms) bool {
+	return atomListHas(bo, data, atoms.NetWMStateMaximizedVert) &&
+		atomListHas(bo, data, atoms.NetWMStateMaximizedHorz)
 }
 
 // SetFullscreen enters or exits fullscreen mode via _NET_WM_STATE_FULLSCREEN.
