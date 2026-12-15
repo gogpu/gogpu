@@ -73,6 +73,10 @@ type Handle struct {
 	// Function pointers -- ADR-033: key repeat
 	fnKeymapKeyRepeats unsafe.Pointer // xkb_keymap_key_repeats(keymap, key) -> int
 
+	// Function pointers -- layout text without keysym transformations
+	fnStateKeyGetSyms unsafe.Pointer // xkb_state_key_get_syms(state, key, &syms) -> int
+	fnKeysymToUtf8    unsafe.Pointer // xkb_keysym_to_utf8(keysym, buffer, size) -> int
+
 	// Call interfaces (prepared once) -- existing
 	cifContextNew          types.CallInterface
 	cifContextUnref        types.CallInterface
@@ -96,6 +100,10 @@ type Handle struct {
 
 	// Call interfaces -- ADR-033: key repeat
 	cifKeymapKeyRepeats types.CallInterface
+
+	// Call interfaces -- layout text without keysym transformations
+	cifStateKeyGetSyms types.CallInterface
+	cifKeysymToUtf8    types.CallInterface
 
 	// Compose: the sequence being typed over the user's locale's table, which
 	// it holds, 0 when the table could not be loaded (compose.go).
@@ -388,6 +396,65 @@ func (h *Handle) KeyGetOneSym(keycode uint32) uint32 {
 	return result
 }
 
+// KeyGetLayoutText returns the text the active layout assigns to keycode with
+// the state's Shift, Caps Lock and level-3 (AltGr) modifiers applied and
+// without keysym transformations: xkb_state_key_get_utf8 applies the Control
+// transformation (Ctrl+A becomes 0x01), which is a terminal or shortcut
+// policy, not the layout's text. The state's keysyms
+// (xkb_state_key_get_syms) are converted with xkb_keysym_to_utf8, which keeps
+// layout-assigned control keysyms (Return "\r", Tab "\t", Escape "\x1b") and
+// concatenates a multi-keysym level. A dead key has no Unicode keysym here,
+// so the caller may map its keysym to spacing text. Returns "" when the state
+// or the symbols are unavailable.
+func (h *Handle) KeyGetLayoutText(keycode uint32) string {
+	if h == nil || h.state == 0 || h.fnStateKeyGetSyms == nil || h.fnKeysymToUtf8 == nil {
+		return ""
+	}
+	xkbKey := keycode + XKBEvdevOffset
+	var symsPtr unsafe.Pointer
+	symsOut := unsafe.Pointer(&symsPtr)
+	var count int32
+	args := [3]unsafe.Pointer{
+		unsafe.Pointer(&h.state),
+		unsafe.Pointer(&xkbKey),
+		unsafe.Pointer(&symsOut),
+	}
+	_, _ = ffi.CallFunction(&h.cifStateKeyGetSyms, h.fnStateKeyGetSyms, unsafe.Pointer(&count), args[:])
+	if count <= 0 || symsPtr == nil {
+		return ""
+	}
+	syms := unsafe.Slice((*uint32)(symsPtr), int(count))
+	var out []byte
+	for _, sym := range syms {
+		out = append(out, h.keysymToUTF8(sym)...)
+	}
+	return string(out)
+}
+
+// keysymToUTF8 converts one keysym to UTF-8 without keysym transformations.
+// xkb_keysym_to_utf8 returns the bytes written including the terminating NUL,
+// or 0 when the keysym has no Unicode representation.
+func (h *Handle) keysymToUTF8(sym uint32) string {
+	var buf [64]byte
+	size := uint64(len(buf))
+	bufPtr := unsafe.Pointer(&buf[0])
+	var written int32
+	args := [3]unsafe.Pointer{
+		unsafe.Pointer(&sym),
+		unsafe.Pointer(&bufPtr),
+		unsafe.Pointer(&size),
+	}
+	_, _ = ffi.CallFunction(&h.cifKeysymToUtf8, h.fnKeysymToUtf8, unsafe.Pointer(&written), args[:])
+	if written <= 1 {
+		return ""
+	}
+	n := int(written - 1)
+	if n > len(buf) {
+		n = len(buf)
+	}
+	return string(buf[:n])
+}
+
 // UpdateMask updates the xkb state with modifier and layout group changes.
 // All 6 parameters match xkb_state_update_mask exactly.
 // On Wayland: called from wl_keyboard.modifiers (layoutDepressed/layoutLatched = 0).
@@ -607,6 +674,8 @@ func (h *Handle) resolveSymbols() error {
 		{"xkb_state_mod_name_is_active", &h.fnStateModNameIsActive},
 		{"xkb_state_key_get_layout", &h.fnStateKeyGetLayout},
 		{"xkb_keymap_key_repeats", &h.fnKeymapKeyRepeats},
+		{"xkb_state_key_get_syms", &h.fnStateKeyGetSyms},
+		{"xkb_keysym_to_utf8", &h.fnKeysymToUtf8},
 	}
 
 	for _, s := range phase2 {
@@ -720,6 +789,27 @@ func (h *Handle) prepareCIFs() error {
 		}
 	}
 
+	return h.prepareLayoutTextCIFs()
+}
+
+// prepareLayoutTextCIFs prepares the optional call interfaces of
+// KeyGetLayoutText: xkb_state_key_get_syms and xkb_keysym_to_utf8.
+func (h *Handle) prepareLayoutTextCIFs() error {
+	ptr := types.PointerTypeDescriptor
+	u32 := types.UInt32TypeDescriptor
+	i32 := types.SInt32TypeDescriptor
+	if h.fnStateKeyGetSyms != nil {
+		// int xkb_state_key_get_syms(state, key, &syms_out) -> int32
+		if err := ffi.PrepareCallInterface(&h.cifStateKeyGetSyms, types.DefaultCall, i32, []*types.TypeDescriptor{ptr, u32, ptr}); err != nil {
+			return fmt.Errorf("xkbcommon: failed to prepare CIF state_key_get_syms: %w", err)
+		}
+	}
+	if h.fnKeysymToUtf8 != nil {
+		// int xkb_keysym_to_utf8(keysym, buffer, size) -> int32
+		if err := ffi.PrepareCallInterface(&h.cifKeysymToUtf8, types.DefaultCall, i32, []*types.TypeDescriptor{u32, ptr, types.UInt64TypeDescriptor}); err != nil {
+			return fmt.Errorf("xkbcommon: failed to prepare CIF keysym_to_utf8: %w", err)
+		}
+	}
 	return nil
 }
 

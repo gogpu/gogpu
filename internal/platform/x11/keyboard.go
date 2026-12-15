@@ -530,9 +530,10 @@ func KeysymToRune(sym Keysym) (rune, bool) {
 }
 
 // LayoutTextFromKeysym returns the layout text a keysym stands for: its
-// printable character, or the control text the layout assigns — Return
-// "\r", Tab "\t", Backspace "\b", Escape "\x1b", Linefeed "\n". Empty for a
-// keysym with no text (F-keys, modifiers, dead keys).
+// printable character, a dead key's spacing accent when it has one, or the
+// control text the layout assigns — Return "\r", Tab "\t", Backspace "\b",
+// Escape "\x1b", Linefeed "\n". Empty for a keysym with no text (F-keys,
+// modifiers, dead keys with no spacing text).
 func LayoutTextFromKeysym(sym Keysym) string {
 	switch sym {
 	case KeysymReturn, KeysymKPEnter:

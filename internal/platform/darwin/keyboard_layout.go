@@ -4,6 +4,7 @@ package darwin
 
 import (
 	"errors"
+	"runtime"
 	"sync"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -24,6 +25,7 @@ const (
 	carbonShiftKey               = 0x0200
 	carbonAlphaLock              = 0x0400
 	layoutTextMaxUTF16           = 8
+	kCFStringEncodingUTF8        = 0x08000100
 )
 
 var (
@@ -42,18 +44,24 @@ var (
 		cfRelease                 unsafe.Pointer
 		ucKeyTranslate            unsafe.Pointer
 		lmGetKbdType              unsafe.Pointer
+		kbGetLayoutType           unsafe.Pointer
+		cfStringCreateWithCString unsafe.Pointer
+		tisCopyForLanguage        unsafe.Pointer
 
 		// unicodeKeyLayoutData is the CFStringRef value of the exported
 		// kTISPropertyUnicodeKeyLayoutData symbol (the symbol's address holds
 		// the pointer).
 		unicodeKeyLayoutData unsafe.Pointer
 
-		cifCopyCurrent  *types.CallInterface // () -> pointer
-		cifGetProperty  *types.CallInterface // (pointer, pointer) -> pointer
-		cifGetBytePtr   *types.CallInterface // (pointer) -> pointer
-		cifRelease      *types.CallInterface // (pointer) -> void
-		cifKbdType      *types.CallInterface // () -> uint8
-		cifKeyTranslate *types.CallInterface
+		cifCopyCurrent    *types.CallInterface // () -> pointer
+		cifGetProperty    *types.CallInterface // (pointer, pointer) -> pointer
+		cifGetBytePtr     *types.CallInterface // (pointer) -> pointer
+		cifRelease        *types.CallInterface // (pointer) -> void
+		cifKbdType        *types.CallInterface // () -> uint8
+		cifKbLayoutType   *types.CallInterface // (int16) -> uint32
+		cifCFStringCreate *types.CallInterface // (ptr, ptr, uint32) -> ptr
+		cifTISCopyForLang *types.CallInterface // (ptr) -> ptr
+		cifKeyTranslate   *types.CallInterface
 	}
 )
 
@@ -90,8 +98,11 @@ func loadKeyboardLayout() error {
 		{layoutFFI.libHIToolbox, "TISGetInputSourceProperty", &layoutFFI.tisGetInputSourceProperty},
 		{layoutFFI.libHIToolbox, "UCKeyTranslate", &layoutFFI.ucKeyTranslate},
 		{layoutFFI.libHIToolbox, "LMGetKbdType", &layoutFFI.lmGetKbdType},
+		{layoutFFI.libHIToolbox, "KBGetLayoutType", &layoutFFI.kbGetLayoutType},
+		{layoutFFI.libHIToolbox, "TISCopyInputSourceForLanguage", &layoutFFI.tisCopyForLanguage},
 		{layoutFFI.libCoreFoundation, "CFDataGetBytePtr", &layoutFFI.cfDataGetBytePtr},
 		{layoutFFI.libCoreFoundation, "CFRelease", &layoutFFI.cfRelease},
+		{layoutFFI.libCoreFoundation, "CFStringCreateWithCString", &layoutFFI.cfStringCreateWithCString},
 	}
 	for _, s := range symbols {
 		if *s.dst, err = ffi.GetSymbol(s.lib, s.name); err != nil {
@@ -139,6 +150,29 @@ func loadKeyboardLayout() error {
 		types.UInt8TypeDescriptor, nil); err != nil {
 		return err
 	}
+	layoutFFI.cifKbLayoutType = &types.CallInterface{}
+	if err := ffi.PrepareCallInterface(layoutFFI.cifKbLayoutType, types.DefaultCall,
+		types.UInt32TypeDescriptor, []*types.TypeDescriptor{
+			types.SInt16TypeDescriptor,
+		}); err != nil {
+		return err
+	}
+	layoutFFI.cifCFStringCreate = &types.CallInterface{}
+	if err := ffi.PrepareCallInterface(layoutFFI.cifCFStringCreate, types.DefaultCall,
+		types.PointerTypeDescriptor, []*types.TypeDescriptor{
+			types.PointerTypeDescriptor,
+			types.PointerTypeDescriptor,
+			types.UInt32TypeDescriptor,
+		}); err != nil {
+		return err
+	}
+	layoutFFI.cifTISCopyForLang = &types.CallInterface{}
+	if err := ffi.PrepareCallInterface(layoutFFI.cifTISCopyForLang, types.DefaultCall,
+		types.PointerTypeDescriptor, []*types.TypeDescriptor{
+			types.PointerTypeDescriptor,
+		}); err != nil {
+		return err
+	}
 	layoutFFI.cifKeyTranslate = &types.CallInterface{}
 	if err := ffi.PrepareCallInterface(layoutFFI.cifKeyTranslate, types.DefaultCall,
 		types.SInt32TypeDescriptor, []*types.TypeDescriptor{
@@ -158,15 +192,72 @@ func loadKeyboardLayout() error {
 	return nil
 }
 
-// LayoutTextForKey answers the LayoutText of a key event: the text the
-// active keyboard layout assigns to keyCode with Shift and Caps Lock from
-// flags applied and Option, Command and Control ignored. Control text the
-// layout assigns is kept (Return "\r", Tab "\t", Escape "\x1b"); macOS
-// Private Use Area function-key sentinels are not text and are dropped.
-func LayoutTextForKey(keyCode uint16, flags NSEventModifierFlags) string {
-	if err := initKeyboardLayout(); err != nil {
-		return ""
+// CorrectISOKeyCode compensates for UCKeyTranslate swapping the ISO Section
+// (0x0A) and ANSI Grave (0x32) key codes on ISO keyboards, as SDL does.
+func CorrectISOKeyCode(keyCode uint16, layoutType uint32) uint16 {
+	const (
+		kvkISOSection = 0x0A
+		kvkANSIGrave  = 0x32
+		isoSum        = kvkISOSection + kvkANSIGrave
+		keyboardISO   = 1
+	)
+	if layoutType == keyboardISO && (keyCode == kvkISOSection || keyCode == kvkANSIGrave) {
+		return isoSum - keyCode
 	}
+	return keyCode
+}
+
+// keyboardLayoutType answers KBGetLayoutType(LMGetKbdType()): 0 ANSI,
+// 1 ISO, 2 JIS. A layout without the API answers ANSI (no correction).
+func keyboardLayoutType() uint32 {
+	var kbdType uint8
+	if _, err := ffi.CallFunction(layoutFFI.cifKbdType, layoutFFI.lmGetKbdType,
+		unsafe.Pointer(&kbdType), nil); err != nil {
+		return 0
+	}
+	script := int16(kbdType)
+	var layoutType uint32
+	if _, err := ffi.CallFunction(layoutFFI.cifKbLayoutType, layoutFFI.kbGetLayoutType,
+		unsafe.Pointer(&layoutType), []unsafe.Pointer{unsafe.Pointer(&script)}); err != nil {
+		return 0
+	}
+	return layoutType
+}
+
+// releaseCF calls CFRelease on a retained CoreFoundation reference.
+func releaseCF(ref unsafe.Pointer) {
+	if ref == nil {
+		return
+	}
+	var discard uintptr
+	_, _ = ffi.CallFunction(layoutFFI.cifRelease, layoutFFI.cfRelease,
+		unsafe.Pointer(&discard), []unsafe.Pointer{unsafe.Pointer(&ref)})
+}
+
+// layoutTextFromSource translates keyCode through the input source's keyboard
+// layout. dead reports a dead-key start; its spacing character, when the
+// layout has one, is the text. ok is false when the source has no layout data.
+func layoutTextFromSource(inputSource unsafe.Pointer, keyCode uint16, flags NSEventModifierFlags) (text string, dead bool, ok bool) {
+	prop := layoutFFI.unicodeKeyLayoutData
+	var layoutData unsafe.Pointer
+	getArgs := [2]unsafe.Pointer{unsafe.Pointer(&inputSource), unsafe.Pointer(&prop)}
+	if _, err := ffi.CallFunction(layoutFFI.cifGetProperty, layoutFFI.tisGetInputSourceProperty,
+		unsafe.Pointer(&layoutData), getArgs[:]); err != nil || layoutData == nil {
+		return "", false, false
+	}
+	var layoutPtr unsafe.Pointer
+	byteArgs := [1]unsafe.Pointer{unsafe.Pointer(&layoutData)}
+	if _, err := ffi.CallFunction(layoutFFI.cifGetBytePtr, layoutFFI.cfDataGetBytePtr,
+		unsafe.Pointer(&layoutPtr), byteArgs[:]); err != nil || layoutPtr == nil {
+		return "", false, false
+	}
+	var kbdType uint8
+	if _, err := ffi.CallFunction(layoutFFI.cifKbdType, layoutFFI.lmGetKbdType,
+		unsafe.Pointer(&kbdType), nil); err != nil {
+		return "", false, false
+	}
+	keyCode = CorrectISOKeyCode(keyCode, keyboardLayoutType())
+
 	var modifierBits uint32
 	if flags&NSEventModifierFlagShift != 0 {
 		modifierBits |= carbonShiftKey
@@ -175,39 +266,6 @@ func LayoutTextForKey(keyCode uint16, flags NSEventModifierFlags) string {
 		modifierBits |= carbonAlphaLock
 	}
 	modifierKeyState := (modifierBits >> 8) & 0xFF
-
-	var inputSource unsafe.Pointer
-	if _, err := ffi.CallFunction(layoutFFI.cifCopyCurrent, layoutFFI.tisCopyCurrent,
-		unsafe.Pointer(&inputSource), nil); err != nil || inputSource == nil {
-		return ""
-	}
-	// TISCopyCurrentKeyboardLayoutInputSource returns a retained copy.
-	defer func() {
-		var discard uintptr
-		_, _ = ffi.CallFunction(layoutFFI.cifRelease, layoutFFI.cfRelease,
-			unsafe.Pointer(&discard), []unsafe.Pointer{unsafe.Pointer(&inputSource)})
-	}()
-
-	prop := layoutFFI.unicodeKeyLayoutData
-	var layoutData unsafe.Pointer
-	getArgs := [2]unsafe.Pointer{unsafe.Pointer(&inputSource), unsafe.Pointer(&prop)}
-	if _, err := ffi.CallFunction(layoutFFI.cifGetProperty, layoutFFI.tisGetInputSourceProperty,
-		unsafe.Pointer(&layoutData), getArgs[:]); err != nil || layoutData == nil {
-		return ""
-	}
-
-	var layoutPtr unsafe.Pointer
-	byteArgs := [1]unsafe.Pointer{unsafe.Pointer(&layoutData)}
-	if _, err := ffi.CallFunction(layoutFFI.cifGetBytePtr, layoutFFI.cfDataGetBytePtr,
-		unsafe.Pointer(&layoutPtr), byteArgs[:]); err != nil || layoutPtr == nil {
-		return ""
-	}
-
-	var kbdType uint8
-	if _, err := ffi.CallFunction(layoutFFI.cifKbdType, layoutFFI.lmGetKbdType,
-		unsafe.Pointer(&kbdType), nil); err != nil {
-		return ""
-	}
 
 	var (
 		deadKeyState uint32
@@ -237,12 +295,67 @@ func LayoutTextForKey(keyCode uint16, flags NSEventModifierFlags) string {
 	}
 	if _, err := ffi.CallFunction(layoutFFI.cifKeyTranslate, layoutFFI.ucKeyTranslate,
 		unsafe.Pointer(&status), args[:]); err != nil || status != 0 {
-		return ""
+		return "", false, true
 	}
 	if actualLength == 0 || actualLength > layoutTextMaxUTF16 {
+		return "", deadKeyState != 0, true
+	}
+	return layoutTextFromUTF16(unicodeBuf[:actualLength]), deadKeyState != 0, true
+}
+
+// LayoutTextForKey answers the LayoutText of a key event: the text the active
+// keyboard layout assigns to keyCode with Shift and Caps Lock from flags
+// applied and Option, Command and Control ignored. Control text the layout
+// assigns is kept (Return "\r", Tab "\t", Escape "\x1b"); dead keys with
+// spacing text answer it; macOS Private Use Area function-key sentinels are
+// not text and are dropped.
+func LayoutTextForKey(keyCode uint16, flags NSEventModifierFlags) string {
+	if err := initKeyboardLayout(); err != nil {
 		return ""
 	}
-	return layoutTextFromUTF16(unicodeBuf[:actualLength])
+	var inputSource unsafe.Pointer
+	if _, err := ffi.CallFunction(layoutFFI.cifCopyCurrent, layoutFFI.tisCopyCurrent,
+		unsafe.Pointer(&inputSource), nil); err != nil || inputSource == nil {
+		return ""
+	}
+	defer releaseCF(inputSource)
+	text, _, _ := layoutTextFromSource(inputSource, keyCode, flags)
+	return text
+}
+
+// LayoutTextForLanguage translates keyCode through the keyboard layout that
+// serves language (e.g. "es") without switching the active input source. It
+// reports dead for a key that starts a dead-key sequence; ok is false when
+// the system has no keyboard layout for the language.
+func LayoutTextForLanguage(language string, keyCode uint16, flags NSEventModifierFlags) (text string, dead bool, ok bool) {
+	if err := initKeyboardLayout(); err != nil {
+		return "", false, false
+	}
+	cstr := make([]byte, len(language)+1)
+	copy(cstr, language)
+	var alloc unsafe.Pointer
+	cstrPtr := unsafe.Pointer(&cstr[0])
+	encoding := uint32(kCFStringEncodingUTF8)
+	var cfLang unsafe.Pointer
+	createArgs := [3]unsafe.Pointer{
+		unsafe.Pointer(&alloc),
+		unsafe.Pointer(&cstrPtr),
+		unsafe.Pointer(&encoding),
+	}
+	if _, err := ffi.CallFunction(layoutFFI.cifCFStringCreate, layoutFFI.cfStringCreateWithCString,
+		unsafe.Pointer(&cfLang), createArgs[:]); err != nil || cfLang == nil {
+		return "", false, false
+	}
+	runtime.KeepAlive(cstr)
+	defer releaseCF(cfLang)
+	var inputSource unsafe.Pointer
+	srcArgs := [1]unsafe.Pointer{unsafe.Pointer(&cfLang)}
+	if _, err := ffi.CallFunction(layoutFFI.cifTISCopyForLang, layoutFFI.tisCopyForLanguage,
+		unsafe.Pointer(&inputSource), srcArgs[:]); err != nil || inputSource == nil {
+		return "", false, false
+	}
+	defer releaseCF(inputSource)
+	return layoutTextFromSource(inputSource, keyCode, flags)
 }
 
 // layoutTextFromUTF16 decodes translated layout text into LayoutText,

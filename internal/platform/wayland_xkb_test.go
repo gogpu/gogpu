@@ -270,6 +270,8 @@ type mockXKBHandle struct {
 	mu               sync.Mutex
 	ready            bool
 	result           string
+	layoutText       string            // untransformed layout text; KeyGetLayoutText
+	layoutByGroup    map[uint32]string // optional per-layout LayoutText (by lastGroup)
 	oneSym           uint32
 	lastGroup        uint32
 	updateMaskCalled int
@@ -293,6 +295,17 @@ func (m *mockXKBHandle) KeyGetUtf8(keycode uint32) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.result
+}
+
+func (m *mockXKBHandle) KeyGetLayoutText(uint32) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.layoutByGroup != nil {
+		if s, ok := m.layoutByGroup[m.lastGroup]; ok {
+			return s
+		}
+	}
+	return m.layoutText
 }
 
 func (m *mockXKBHandle) KeyGetOneSym(uint32) uint32 {

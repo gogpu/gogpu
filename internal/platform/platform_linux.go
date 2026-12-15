@@ -27,6 +27,7 @@ type xkbKeyHandler interface {
 	Ready() bool
 	KeyGetComposedUtf8(keycode uint32) string
 	KeyGetUtf8(keycode uint32) string
+	KeyGetLayoutText(keycode uint32) string
 	KeyGetOneSym(keycode uint32) uint32
 	KeyRepeats(keycode uint32) bool
 	UpdateMask(modsDepressed, modsLatched, modsLocked, layoutDepressed, layoutLatched, layoutLocked uint32)
@@ -106,14 +107,12 @@ type waylandWindow struct {
 	//
 	// BUG-INPUT-006: Uses timerfd integrated into unix.Poll (GLFW/winit pattern).
 	// All repeat events generated on main thread. Zero goroutines, zero data races.
-	repeatMu         sync.Mutex
-	repeatKey        uint32               // evdev keycode of currently repeating key (0 = none)
-	repeatRate       int32                // keys per second (from compositor)
-	repeatDelay      int32                // milliseconds before first repeat (from compositor)
-	repeatFd         int                  // timerfd for key repeat (-1 = not created)
-	repeatGPUKey     gpucontext.Key       // stored key for event generation
-	repeatMods       gpucontext.Modifiers // stored modifiers for event generation
-	repeatLayoutText string               // stored LayoutText for repeat events
+	repeatMu     sync.Mutex
+	repeatKey    uint32         // evdev keycode of currently repeating key (0 = none)
+	repeatRate   int32          // keys per second (from compositor)
+	repeatDelay  int32          // milliseconds before first repeat (from compositor)
+	repeatFd     int            // timerfd for key repeat (-1 = not created)
+	repeatGPUKey gpucontext.Key // stored key for event generation
 
 	callbackMu sync.RWMutex
 }
@@ -1643,7 +1642,7 @@ func (p *waylandPlatform) setupInputCallbacks() {
 
 			// Key repeat management (Wayland client-side, ADR-033)
 			if pressed {
-				w.startKeyRepeat(key, gpuKey, mods, layoutText)
+				w.startKeyRepeat(key, gpuKey)
 			} else {
 				w.stopKeyRepeat(key)
 			}
@@ -1905,25 +1904,23 @@ const (
 )
 
 // layoutTextForKey answers LayoutText for a pressed Wayland key: the text
-// the active layout prints with Shift and Caps Lock applied. Ctrl, Alt and
-// Meta do not change the level of an XKB layout, so the state lookup is the
-// layout text; the compose/dead-key feed is not used here. Control text the
-// layout assigns (Enter "\r", Tab "\t", Escape "\x1b") is kept.
+// the active layout prints with Shift, Caps Lock and level 3 (AltGr) applied
+// and Ctrl, Alt and Meta not applied. The xkb handler answers the
+// untransformed layout keysyms: xkb_state_key_get_utf8 applies the Control
+// keysym transformation (Ctrl+A becomes 0x01), which a shortcut description
+// must not. A dead key with spacing text answers it through its keysym, and
+// control text the layout assigns (Enter "\r", Tab "\t", Escape "\x1b") is
+// kept. Without an xkb keymap the active layout is unknown: only the
+// layout-independent control keys answer text, everything else is empty.
 func (w *waylandWindow) layoutTextForKey(keycode uint32) string {
 	if w.xkb != nil && w.xkb.Ready() {
-		if s := w.xkb.KeyGetUtf8(keycode); s != "" {
+		if s := w.xkb.KeyGetLayoutText(keycode); s != "" {
 			return s
 		}
-		sym := x11.LayoutTextFromKeysym(x11.Keysym(w.xkb.KeyGetOneSym(keycode)))
-		return sym
-	}
-	w.pointerMu.RLock()
-	mods := w.modifiers
-	w.pointerMu.RUnlock()
-	shift := mods&gpucontext.ModShift != 0
-	capsLock := mods&gpucontext.ModCapsLock != 0
-	if r := evdevKeycodeToRune(keycode, shift, capsLock); r != 0 {
-		return string(r)
+		if sym := x11.Keysym(w.xkb.KeyGetOneSym(keycode)); sym != 0 {
+			return x11.LayoutTextFromKeysym(sym)
+		}
+		return ""
 	}
 	switch keycode {
 	case evdevKeyEscape:
@@ -2082,7 +2079,7 @@ func (w *waylandWindow) queueEvent(event Event) {
 // BUG-INPUT-006: Arms a timerfd that is polled by WaitEvents/PollEvents.
 // All repeat events are generated on the main thread — zero goroutines,
 // zero data races on xkb.Handle or event queue.
-func (w *waylandWindow) startKeyRepeat(evdevKey uint32, gpuKey gpucontext.Key, mods gpucontext.Modifiers, layoutText string) {
+func (w *waylandWindow) startKeyRepeat(evdevKey uint32, gpuKey gpucontext.Key) {
 	w.repeatMu.Lock()
 	defer w.repeatMu.Unlock()
 
@@ -2104,8 +2101,6 @@ func (w *waylandWindow) startKeyRepeat(evdevKey uint32, gpuKey gpucontext.Key, m
 
 	w.repeatKey = evdevKey
 	w.repeatGPUKey = gpuKey
-	w.repeatMods = mods
-	w.repeatLayoutText = layoutText
 
 	// Arm timerfd: initial delay, then periodic at rate (BUG-INPUT-006).
 	if w.repeatFd >= 0 {
@@ -2143,8 +2138,6 @@ func (w *waylandWindow) cancelAllKeyRepeat() {
 func (w *waylandWindow) cancelRepeatLocked() {
 	w.repeatKey = 0
 	w.repeatGPUKey = 0
-	w.repeatMods = 0
-	w.repeatLayoutText = ""
 	// Disarm timerfd (zero spec = stop timer).
 	if w.repeatFd >= 0 {
 		var zero unix.ItimerSpec
@@ -2165,8 +2158,6 @@ func (w *waylandWindow) processRepeatTimer() {
 	fd := w.repeatFd
 	evdevKey := w.repeatKey
 	gpuKey := w.repeatGPUKey
-	mods := w.repeatMods
-	layoutText := w.repeatLayoutText
 	w.repeatMu.Unlock()
 
 	if fd < 0 || evdevKey == 0 {
@@ -2191,7 +2182,16 @@ func (w *waylandWindow) processRepeatTimer() {
 		repeats = maxRepeatPerPoll
 	}
 
-	// Generate repeat events on main thread — xkb access is safe here.
+	w.emitKeyRepeats(evdevKey, gpuKey, repeats)
+}
+
+// emitKeyRepeats queues repeats of the held key on the main thread, where
+// xkb access is safe. The modifiers and LayoutText are read once for the
+// batch from the current state, so a modifier or layout change while the key
+// is held applies to the repeats as it does to the committed CharEvent.
+func (w *waylandWindow) emitKeyRepeats(evdevKey uint32, gpuKey gpucontext.Key, repeats uint64) {
+	mods := w.getModifiers()
+	layoutText := w.layoutTextForKey(evdevKey)
 	for range repeats {
 		w.dispatchKeyEvent(gpuKey, mods, true, layoutText)
 		if r := w.keycodeToRune(evdevKey); r >= 32 {

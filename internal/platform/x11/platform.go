@@ -1985,7 +1985,7 @@ func (p *Platform) handleKeyEvent(w *x11Window, keycode uint8, state uint16, pre
 
 	layoutText := ""
 	if pressed {
-		layoutText = layoutTextForKey(keycode, mods, group, xkbState, keymap, preferServerKeymap)
+		layoutText = layoutTextForKey(keycode, mods, state&x11ModMod5 != 0, group, xkbState, keymap, preferServerKeymap)
 	}
 	w.dispatchKeyEvent(key, mods, pressed, layoutText)
 
@@ -2037,19 +2037,25 @@ func (p *Platform) handleKeyEvent(w *x11Window, keycode uint8, state uint16, pre
 }
 
 // layoutTextForKey answers LayoutText for a pressed key: the text the active
-// layout prints with Shift and Caps Lock applied. Ctrl, Alt and Meta do not
-// change the level of an XKB layout, so the state's own text lookup is the
-// layout text; xkbcommon's compose/dead-key feed is not used here, so a dead
-// key or Compose key has no layout text of its own. Control text the layout
-// assigns (Return "\r", Tab "\t", Escape "\x1b") is kept.
-func layoutTextForKey(keycode uint8, mods gpucontext.Modifiers, group int, xkbState *xkbcommon.Handle, keymap *KeyboardMapping, preferServerKeymap bool) string {
+// layout prints with Shift, Caps Lock and level 3 (AltGr) applied and Ctrl,
+// Alt and Meta not applied. The xkb state answers its untransformed layout
+// keysyms (KeyGetLayoutText): xkb_state_key_get_utf8 applies the Control
+// keysym transformation (Ctrl+A becomes 0x01), which a shortcut description
+// must not. A dead key with spacing text answers it through its keysym;
+// control text the layout assigns (Return "\r", Tab "\t", Escape "\x1b") is
+// kept. The core-keymap fallback has no level-3 columns, so an AltGr press
+// there answers "" rather than base or shifted text known to be wrong.
+func layoutTextForKey(keycode uint8, mods gpucontext.Modifiers, altGr bool, group int, xkbState *xkbcommon.Handle, keymap *KeyboardMapping, preferServerKeymap bool) string {
 	evdevKey := uint32(keycode) - 8
 	if preferServerKeymap && keymap != nil {
+		if altGr {
+			return ""
+		}
 		sym := keymap.KeycodeToKeysymGroup(keycode, mods&gpucontext.ModShift != 0, mods&gpucontext.ModCapsLock != 0, group)
 		return LayoutTextFromKeysym(sym)
 	}
 	if xkbState != nil && xkbState.Ready() {
-		if s := xkbState.KeyGetUtf8(evdevKey); s != "" {
+		if s := xkbState.KeyGetLayoutText(evdevKey); s != "" {
 			return s
 		}
 		if sym := Keysym(xkbState.KeyGetOneSym(evdevKey)); sym != 0 {
@@ -2057,6 +2063,9 @@ func layoutTextForKey(keycode uint8, mods gpucontext.Modifiers, group int, xkbSt
 		}
 	}
 	if keymap != nil {
+		if altGr {
+			return ""
+		}
 		sym := keymap.KeycodeToKeysymGroup(keycode, mods&gpucontext.ModShift != 0, mods&gpucontext.ModCapsLock != 0, group)
 		return LayoutTextFromKeysym(sym)
 	}
