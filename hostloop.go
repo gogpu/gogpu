@@ -56,7 +56,7 @@ func NewHostLoop(app *App) *HostLoop {
 // OnSurfaceAvailable, and after Stop.
 func (loop *HostLoop) Start() error {
 	// No modal tick: nothing may call into the frame path from inside PumpEvents.
-	return loop.start(loopOwnerHostLoop, &inlineRenderLoop{}, nil)
+	return loop.start(loopOwnerHostLoop, newInlineRenderLoop, nil)
 }
 
 // PumpEvents clears the previous pump's input edges, then drains every
@@ -215,11 +215,13 @@ func (loop *HostLoop) Stop() {
 // app running. It returns ErrHostLoopStarted when a loop already owns the
 // app. The owner is set before anything is created, so a callback the start
 // runs, such as OnSurfaceAvailable, already sees it. GPU work goes through
-// renderLoop: the calling thread for a HostLoop, the render thread for Run.
-// modalFrameCallback runs frames inside a Windows modal move or resize loop;
-// nil runs none. When the platform or the renderer cannot start, it destroys
-// what it had created and gives the app up, so it can be started again.
-func (loop *HostLoop) start(owner loopOwner, renderLoop appRenderLoop, modalFrameCallback func()) error {
+// the render loop newRenderLoop makes once the platform has started: the
+// calling thread for a HostLoop, the render thread for Run. A start refused,
+// or whose platform fails, makes none. modalFrameCallback runs frames inside
+// a Windows modal move or resize loop; nil runs none. When the platform or
+// the renderer cannot start, it destroys what it had created and gives the
+// app up, so it can be started again.
+func (loop *HostLoop) start(owner loopOwner, newRenderLoop func() appRenderLoop, modalFrameCallback func()) error {
 	a := loop.app
 	if a.loopOwner != loopOwnerNone {
 		return ErrHostLoopStarted
@@ -231,7 +233,7 @@ func (loop *HostLoop) start(owner loopOwner, renderLoop appRenderLoop, modalFram
 		return err
 	}
 	platWindow.SetModalFrameCallback(modalFrameCallback)
-	a.renderLoop = renderLoop
+	a.renderLoop = newRenderLoop()
 
 	if err := a.initRenderer(platWindow); err != nil {
 		a.destroyRendererAndPlatform(platWindow)
@@ -263,6 +265,9 @@ type inlineRenderLoop struct {
 	pendingHeight atomic.Uint32
 	resizePending atomic.Bool
 }
+
+// newInlineRenderLoop makes a HostLoop's render loop.
+func newInlineRenderLoop() appRenderLoop { return &inlineRenderLoop{} }
 
 func (loop *inlineRenderLoop) RunOnRenderThreadVoid(fn func()) { fn() }
 

@@ -268,6 +268,67 @@ func TestRun_StartFromOnUpdateIsRefused(t *testing.T) {
 	}
 }
 
+// countedRunRenderLoops counts the render loops Run makes, each a real one.
+func countedRunRenderLoops(t *testing.T) *int {
+	t.Helper()
+	count := 0
+	oldRenderLoop := newRunRenderLoopFn
+	newRunRenderLoopFn = func() appRenderLoop {
+		count++
+		return oldRenderLoop()
+	}
+	t.Cleanup(func() { newRunRenderLoopFn = oldRenderLoop })
+	return &count
+}
+
+func TestRun_RefusedMakesNoRenderLoop(t *testing.T) {
+	app, loop, _ := startedHostLoop(t, &mockWindow{width: 800, height: 600})
+	renderLoopCount := countedRunRenderLoops(t)
+
+	if err := app.Run(); !errors.Is(err, ErrHostLoopStarted) {
+		t.Fatalf("Run while a HostLoop is started: got %v, want ErrHostLoopStarted", err)
+	}
+	loop.Stop()
+	if err := app.Run(); !errors.Is(err, ErrHostLoopStarted) {
+		t.Fatalf("Run after Stop: got %v, want ErrHostLoopStarted", err)
+	}
+	if *renderLoopCount != 0 {
+		t.Errorf("render loops a refused Run made: %d, want 0, so no render thread is left running", *renderLoopCount)
+	}
+}
+
+func TestRun_SecondRunMakesNoRenderLoop(t *testing.T) {
+	mockedPlatform(t, &mockWindow{width: 800, height: 600})
+	renderLoopCount := countedRunRenderLoops(t)
+	app := NewApp(DefaultConfig())
+	app.OnUpdate(func(float64) { app.Quit() })
+
+	if err := app.Run(); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if err := app.Run(); !errors.Is(err, ErrHostLoopStarted) {
+		t.Fatalf("second Run: got %v, want ErrHostLoopStarted", err)
+	}
+	if *renderLoopCount != 1 {
+		t.Errorf("render loops after a Run and a refused second Run: %d, want the first Run's alone", *renderLoopCount)
+	}
+}
+
+func TestRun_FailedPlatformMakesNoRenderLoop(t *testing.T) {
+	manager := &windowlessManager{}
+	oldManager := newPlatformManagerFn
+	newPlatformManagerFn = func() platform.PlatformManager { return manager }
+	t.Cleanup(func() { newPlatformManagerFn = oldManager })
+	renderLoopCount := countedRunRenderLoops(t)
+
+	if err := NewApp(DefaultConfig()).Run(); !errors.Is(err, errNoWindow) {
+		t.Fatalf("Run without a window: got %v, want %v", err, errNoWindow)
+	}
+	if *renderLoopCount != 0 {
+		t.Errorf("render loops a Run whose window failed made: %d, want 0", *renderLoopCount)
+	}
+}
+
 func TestHostLoop_StartAgainAfterFailedStart(t *testing.T) {
 	mockedPlatform(t, &mockWindow{width: 800, height: 600})
 	runtime.LockOSThread()

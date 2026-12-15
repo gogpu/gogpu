@@ -501,7 +501,7 @@ func (a *App) Run() error {
 	// Future: an independent render thread running on its own schedule would
 	// eliminate this callback entirely. See ROADMAP.md for details.
 	loop := HostLoop{app: a}
-	if err := loop.start(loopOwnerRun, thread.NewRenderLoop(), a.modalFrameTick); err != nil {
+	if err := loop.start(loopOwnerRun, newRunRenderLoopFn, a.modalFrameTick); err != nil {
 		return err
 	}
 	defer loop.Stop()
@@ -735,6 +735,10 @@ var newPlatformManagerFn func() platform.PlatformManager = platform.NewManager
 
 // newRendererFn creates the renderer; replaced in tests to run without a GPU.
 var newRendererFn = newRenderer
+
+// newRunRenderLoopFn makes Run's render loop, starting its render thread;
+// replaced in tests to see whether a Run made one.
+var newRunRenderLoopFn = func() appRenderLoop { return thread.NewRenderLoop() }
 
 // initPlatform initializes the platform manager, applies pending menu,
 // and creates the primary window. All operations must be on the main thread.
