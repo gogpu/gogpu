@@ -610,6 +610,28 @@ func TestHostLoop_PumpEventsDispatches(t *testing.T) {
 	}
 }
 
+func TestHostLoop_PumpEventsKeepsNoEventPastItsPump(t *testing.T) {
+	app, loop, _ := startedHostLoop(t, &mockWindow{width: 800, height: 600},
+		platform.Event{Type: platform.EventDragDrop, DragPaths: []string{"dropped.png"}},
+		platform.Event{Type: platform.EventIMECompositionEnd, IME: &platform.IMEEvent{Committed: "日本"}},
+		platform.Event{Type: platform.EventResize, WindowID: 9, Width: 320, Height: 240},
+	)
+	defer loop.Stop()
+
+	loop.PumpEvents() // the events with payloads
+	loop.PumpEvents() // idle
+	for i, event := range app.pumpedEvents[:cap(app.pumpedEvents)] {
+		if event.DragPaths != nil || event.IME != nil || event.Type != platform.EventNone {
+			t.Errorf("pumped-event buffer [%d] after an idle pump: type %v, drag paths %v, IME %v; want a zero event", i, event.Type, event.DragPaths, event.IME)
+		}
+	}
+	for i, event := range app.secondaryResizes[:cap(app.secondaryResizes)] {
+		if event.Type != platform.EventNone {
+			t.Errorf("secondary-resize buffer [%d] after an idle pump: type %v, window %v; want a zero event", i, event.Type, event.WindowID)
+		}
+	}
+}
+
 // primaryResize is a resize of the window startedHostLoop opens when that
 // window has ID 7: an ID the platform gave it, not the 0 classifyEvent takes
 // for the primary window on its own.
