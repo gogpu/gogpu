@@ -230,7 +230,7 @@ format := provider.SurfaceFormat()
 // Get gpucontext.EventSource for UI frameworks
 events := app.EventSource()
 events.OnKeyPress(func(ev gpucontext.KeyEvent) {
-    // Handle keyboard input (ev.Key, ev.Mods)
+    // Handle keyboard input (ev.Key, ev.Mods, ev.LayoutText)
 })
 events.OnMousePress(func(button gpucontext.MouseButton, x, y float64) {
     // Handle mouse click

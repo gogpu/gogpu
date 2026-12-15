@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.56.3] - 2026-12-15
+
+### Added
+
+- **Layout text on key events (#600)** (#632, reported by @Inmovilizame). `gpucontext.KeyEvent.LayoutText` now
+  carries the layout character on every key press, delivered through `App.PollInputEvent()` and the
+  `EventSource.OnKeyPress`/`OnKeyRelease` callbacks, which pass the canonical `KeyEvent`. The text follows the
+  active keyboard layout with Shift and Caps Lock applied and Option/Meta, Alt, Ctrl and Command ignored; control
+  text the layout assigns (Enter `"\r"`, Tab `"\t"`, Escape `"\x1b"`) is kept; it is empty on release and for keys
+  with no layout-text representation. macOS reads it through `UCKeyTranslate` (HIToolbox): Option, Command and
+  Control ignored, function-key Private Use Area sentinels dropped, dead keys read from a fresh state, non-text
+  keys skipped. Windows uses `ToUnicodeEx` with an explicit key state (Caps and Num Lock toggle bits; Ctrl and Alt
+  ignored except AltGr level 3 on layouts that have one; a dead key is read before `TranslateMessage` arms it).
+  X11 and Wayland use the xkbcommon state lookup with a keysym fallback; the Wayland client-side key repeat
+  replays the stored text.
+
+### Changed
+
+- **Dependencies: wgpu v0.35.10 → v0.35.11.** wgpu v0.35.11 is a PATCH release with no public API change: Metal
+  releases the present command buffer after commit, fixing the one-`MTLCommandBuffer`-per-presented-frame leak
+  (#519, fixes #460, reported by @Inmovilizame); the software backend runs the fragment shader of vertex-buffer
+  draws when the vertex shader writes no `@location` output and fills missing vertex components from
+  `(0, 0, 0, 1)` (#517, by @samyfodil). wgpu's `go.mod` is unchanged.
+
 ## [0.56.2] - 2026-12-15
 
 ### Added
