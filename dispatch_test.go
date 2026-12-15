@@ -50,7 +50,7 @@ func TestEventSource_CallbacksSurviveInit(t *testing.T) {
 	if app.eventSource == nil {
 		t.Fatal("eventSource is nil after init")
 	}
-	app.eventSource.dispatchKeyPress(gpucontext.KeyA, 0)
+	app.eventSource.dispatchKeyPress(gpucontext.KeyEvent{Key: gpucontext.KeyA, Pressed: true})
 
 	if !received {
 		t.Error("callback registered before init was lost — eventSource was overwritten")

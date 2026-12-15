@@ -380,7 +380,7 @@ func (w *win32Window) handleIMEComposition(flags uintptr) {
 	w.queueIME(&Event{
 		WindowID: w.id,
 		Type:     EventIMECompositionUpdate,
-		IME:      &IMEEvent{State: state},
+		Payload:  &EventPayload{IME: &IMEEvent{State: state}},
 	})
 }
 
@@ -432,7 +432,7 @@ func (w *win32Window) processIMEResult(result string) {
 	w.queueIME(&Event{
 		WindowID: w.id,
 		Type:     EventIMECompositionEnd,
-		IME:      &IMEEvent{Committed: committed},
+		Payload:  &EventPayload{IME: &IMEEvent{Committed: committed}},
 	})
 }
 
@@ -480,7 +480,7 @@ func (w *win32Window) handleIMEEnd() {
 	w.queueIME(&Event{
 		WindowID: w.id,
 		Type:     EventIMECompositionEnd,
-		IME:      &IMEEvent{Committed: committed},
+		Payload:  &EventPayload{IME: &IMEEvent{Committed: committed}},
 	})
 }
 
@@ -538,7 +538,7 @@ func (w *win32Window) finishIMECharResult() {
 	w.queueIME(&Event{
 		WindowID: w.id,
 		Type:     EventIMECompositionEnd,
-		IME:      &IMEEvent{Committed: committed},
+		Payload:  &EventPayload{IME: &IMEEvent{Committed: committed}},
 	})
 }
 

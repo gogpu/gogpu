@@ -216,7 +216,7 @@ func (w *darwinWindow) handleMacSetMarkedText(text darwin.ID, selectedLocation, 
 	w.queueEvent(Event{
 		WindowID: w.id,
 		Type:     EventIMECompositionUpdate,
-		IME:      &IMEEvent{State: composition},
+		Payload:  &EventPayload{IME: &IMEEvent{State: composition}},
 	})
 }
 
@@ -264,7 +264,7 @@ func (w *darwinWindow) handleMacInsertText(text darwin.ID, _, _ uintptr) bool {
 		w.queueEvent(Event{
 			WindowID: w.id,
 			Type:     EventIMECompositionEnd,
-			IME:      &IMEEvent{Committed: value},
+			Payload:  &EventPayload{IME: &IMEEvent{Committed: value}},
 		})
 		return true
 	}

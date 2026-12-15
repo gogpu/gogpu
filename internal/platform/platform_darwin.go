@@ -953,7 +953,7 @@ func (w *darwinWindow) handleEvent(event darwin.ID, eventType darwin.NSEventType
 			break
 		}
 		key := macKeyCodeToKey(keyCode)
-		w.dispatchKeyEvent(key, w.modifiers, false)
+		w.dispatchKeyEvent(key, w.modifiers, false, "")
 
 	case darwin.NSEventTypeFlagsChanged:
 		// Modifier key state changed
@@ -961,7 +961,7 @@ func (w *darwinWindow) handleEvent(event darwin.ID, eventType darwin.NSEventType
 		keyCode := darwin.GetKeyCode(event)
 		key, pressed := detectModifierKeyChange(keyCode, info.ModifierFlags)
 		if key != gpucontext.KeyUnknown {
-			w.dispatchKeyEvent(key, w.modifiers, pressed)
+			w.dispatchKeyEvent(key, w.modifiers, pressed, "")
 		}
 	}
 
@@ -980,7 +980,7 @@ func (w *darwinWindow) handleMacKeyDown(event darwin.ID) {
 		w.imeConsumedKeys[keyCode] = true
 	} else {
 		delete(w.imeConsumedKeys, keyCode)
-		w.dispatchKeyEvent(macKeyCodeToKey(keyCode), w.modifiers, true)
+		w.dispatchKeyEvent(macKeyCodeToKey(keyCode), w.modifiers, true, macLayoutText(event))
 	}
 	// The enabled path delivers text through insertText:, not NSEvent.characters.
 	if !enabled {
@@ -1017,12 +1017,21 @@ func (w *darwinWindow) dispatchScrollEvent(ev gpucontext.ScrollEvent) {
 
 // dispatchKeyEvent pushes a keyboard event to the event queue.
 // Called from handleEvent with w.eventMu held.
-func (w *darwinWindow) dispatchKeyEvent(key gpucontext.Key, mods gpucontext.Modifiers, pressed bool) {
+func (w *darwinWindow) dispatchKeyEvent(key gpucontext.Key, mods gpucontext.Modifiers, pressed bool, layoutText string) {
 	evType := EventKeyDown
 	if !pressed {
 		evType = EventKeyUp
 	}
-	w.events.Push(Event{WindowID: w.id, Type: evType, Key: key, Mods: mods})
+	w.events.Push(Event{WindowID: w.id, Type: evType, Key: key, Mods: mods, Payload: keyEventPayload(layoutText)})
+}
+
+// macLayoutText reads the LayoutText of a key event through the active
+// keyboard layout (darwin.LayoutTextForKey, UCKeyTranslate): Shift and Caps
+// Lock apply; Option, Command and Control are ignored. Control text the
+// layout assigns is kept (Return "\r", Tab "\t", Escape "\x1b"); the Private
+// Use Area function-key sentinels are not text and are dropped.
+func macLayoutText(event darwin.ID) string {
+	return darwin.LayoutTextForKey(darwin.GetKeyCode(event), darwin.GetModifierFlags(event))
 }
 
 // dispatchCharFromEvent extracts characters from an NSEvent and dispatches them.

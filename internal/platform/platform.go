@@ -67,10 +67,11 @@ type Event struct {
 	PhysicalWidth  int // for resize events: physical pixels (GPU framebuffer)
 	PhysicalHeight int // for resize events: physical pixels (GPU framebuffer)
 
-	// IME composition events. The payload is behind a pointer, like DragPaths:
-	// only IME events allocate it, and every other event keeps Event small
-	// enough to pass by value through the queue and the platform helpers.
-	IME *IMEEvent
+	// Payload is the data an event carries behind a pointer, so every event
+	// without one keeps Event small enough to pass by value through the queue
+	// and the platform helpers: the IME composition state of an IME lifecycle
+	// event, or the LayoutText of a key press. Nil when the event has none.
+	Payload *EventPayload
 
 	// Pointer (EventPointer*)
 	Pointer gpucontext.PointerEvent
@@ -95,6 +96,45 @@ type Event struct {
 	Mods    gpucontext.Modifiers
 	Type    EventType
 	Focused bool // for focus events: true = gained focus, false = lost focus
+}
+
+// EventPayload holds the data an Event carries behind a pointer.
+type EventPayload struct {
+	// IME is the composition payload of an IME lifecycle event.
+	IME *IMEEvent
+	// LayoutText is the text the active keyboard layout assigns to a key
+	// press: Shift applied, Option/Meta, Alt, Ctrl and Command ignored;
+	// control text the layout assigns (Enter "\r", Tab "\t", Escape "\x1b")
+	// is kept. Side data of EventKeyDown, not committed text.
+	LayoutText string
+}
+
+// IMEPayload returns the IME payload of an IME lifecycle event, nil otherwise.
+func (e *Event) IMEPayload() *IMEEvent {
+	if e.Payload == nil {
+		return nil
+	}
+	return e.Payload.IME
+}
+
+// LayoutText returns the layout text an EventKeyDown carries: the text the
+// active keyboard layout assigns to the key press, with Shift applied and
+// Option/Meta, Alt, Ctrl and Command ignored; control text the layout assigns
+// (Enter "\r", Tab "\t", Escape "\x1b") is kept. Empty on a release and for a
+// key with no layout-text representation.
+func (e *Event) LayoutText() string {
+	if e.Payload == nil {
+		return ""
+	}
+	return e.Payload.LayoutText
+}
+
+// keyEventPayload boxes the layout text of a key press; empty is nil.
+func keyEventPayload(s string) *EventPayload {
+	if s == "" {
+		return nil
+	}
+	return &EventPayload{LayoutText: s}
 }
 
 // IMEEvent is the payload of the IME lifecycle events. Text positions are

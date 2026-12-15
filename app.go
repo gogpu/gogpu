@@ -1060,15 +1060,9 @@ func (a *App) classifyEvent(event *platform.Event, lastResize *platform.Event, s
 		a.handleFocusEvent(event)
 
 	case platform.EventKeyDown:
-		a.dispatchKeyEvent(event, true)
-		a.inputEvents = append(a.inputEvents, gpucontext.KeyEvent{
-			Key: event.Key, Mods: event.Mods, Pressed: true,
-		})
+		a.inputEvents = append(a.inputEvents, a.dispatchKeyEvent(event, true))
 	case platform.EventKeyUp:
-		a.dispatchKeyEvent(event, false)
-		a.inputEvents = append(a.inputEvents, gpucontext.KeyEvent{
-			Key: event.Key, Mods: event.Mods, Pressed: false,
-		})
+		a.inputEvents = append(a.inputEvents, a.dispatchKeyEvent(event, false))
 	case platform.EventChar:
 		a.dispatchCharEvent(event)
 		a.inputEvents = append(a.inputEvents, gpucontext.CharEvent{Char: event.Char})
@@ -1115,12 +1109,19 @@ func (a *App) dispatchDragEvent(event *platform.Event) {
 	a.RequestRedraw()
 }
 
-// dispatchKeyEvent handles EventKeyDown and EventKeyUp from the platform.
-func (a *App) dispatchKeyEvent(event *platform.Event, pressed bool) {
+// dispatchKeyEvent handles EventKeyDown and EventKeyUp from the platform and
+// answers the KeyEvent it delivered to the event source and the input queue.
+// LayoutText is carried on a press only; the same KeyEvent goes to both.
+func (a *App) dispatchKeyEvent(event *platform.Event, pressed bool) gpucontext.KeyEvent {
+	ke := gpucontext.KeyEvent{Key: event.Key, Mods: event.Mods, Pressed: pressed}
+	if pressed {
+		ke.LayoutText = event.LayoutText()
+	}
 	w := a.windowManager.getByPlatformID(event.WindowID)
-	a.dispatchKeyToWindow(w, event.Key, event.Mods, pressed)
-	a.dispatchKeyToEventSource(event.Key, event.Mods, pressed)
-	a.dispatchKeyToInputState(event.Key, pressed)
+	a.dispatchKeyToWindow(w, ke.Key, ke.Mods, pressed)
+	a.dispatchKeyToEventSource(ke)
+	a.dispatchKeyToInputState(ke.Key, pressed)
+	return ke
 }
 
 func (a *App) dispatchKeyToWindow(w *Window, key gpucontext.Key, mods gpucontext.Modifiers, pressed bool) {
@@ -1135,14 +1136,14 @@ func (a *App) dispatchKeyToWindow(w *Window, key gpucontext.Key, mods gpucontext
 	}
 }
 
-func (a *App) dispatchKeyToEventSource(key gpucontext.Key, mods gpucontext.Modifiers, pressed bool) {
+func (a *App) dispatchKeyToEventSource(ke gpucontext.KeyEvent) {
 	if a.eventSource == nil {
 		return
 	}
-	if pressed {
-		a.eventSource.dispatchKeyPress(key, mods)
+	if ke.Pressed {
+		a.eventSource.dispatchKeyPress(ke)
 	} else {
-		a.eventSource.dispatchKeyRelease(key, mods)
+		a.eventSource.dispatchKeyRelease(ke)
 	}
 }
 
@@ -1188,20 +1189,20 @@ func (a *App) dispatchIMEEvent(event *platform.Event) {
 	case platform.EventIMECompositionStart:
 		a.dispatchIMECompositionStart()
 	case platform.EventIMECompositionUpdate:
-		if event.IME != nil {
-			a.dispatchIMECompositionUpdate(event.IME.State)
+		if ime := event.IMEPayload(); ime != nil {
+			a.dispatchIMECompositionUpdate(ime.State)
 		}
 	case platform.EventIMECompositionEnd:
-		if event.IME != nil {
-			a.dispatchIMECompositionEnd(event.IME.Committed)
+		if ime := event.IMEPayload(); ime != nil {
+			a.dispatchIMECompositionEnd(ime.Committed)
 		}
 	case platform.EventIMECanceled:
 		a.dispatchIMECanceled()
 	case platform.EventIMEDisabled:
 		a.dispatchIMEDisabled()
 	case platform.EventIMEDeleteSurrounding:
-		if event.IME != nil {
-			a.dispatchIMEDeleteSurrounding(event.IME.Delete)
+		if ime := event.IMEPayload(); ime != nil {
+			a.dispatchIMEDeleteSurrounding(ime.Delete)
 		}
 	}
 }

@@ -528,3 +528,26 @@ func KeysymToRune(sym Keysym) (rune, bool) {
 
 	return 0, false
 }
+
+// LayoutTextFromKeysym returns the layout text a keysym stands for: its
+// printable character, or the control text the layout assigns — Return
+// "\r", Tab "\t", Backspace "\b", Escape "\x1b", Linefeed "\n". Empty for a
+// keysym with no text (F-keys, modifiers, dead keys).
+func LayoutTextFromKeysym(sym Keysym) string {
+	switch sym {
+	case KeysymReturn, KeysymKPEnter:
+		return "\r"
+	case KeysymTab:
+		return "\t"
+	case KeysymBackSpace:
+		return "\b"
+	case KeysymEscape:
+		return "\x1b"
+	case KeysymLinefeed:
+		return "\n"
+	}
+	if r, ok := KeysymToRune(sym); ok {
+		return string(r)
+	}
+	return ""
+}

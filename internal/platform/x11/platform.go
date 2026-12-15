@@ -73,6 +73,11 @@ type PlatformEvent struct {
 	Key  gpucontext.Key
 	Mods gpucontext.Modifiers
 
+	// LayoutText (EventTypeKeyDown): the text the active keyboard layout
+	// assigns to the key press, with Shift and Caps Lock applied and Ctrl/Alt
+	// ignored; control text the layout assigns is kept. Empty on release.
+	LayoutText string
+
 	// Character input (EventTypeChar)
 	Char rune
 
@@ -1938,12 +1943,12 @@ func (w *x11Window) dispatchScrollEvent(ev gpucontext.ScrollEvent) {
 }
 
 // dispatchKeyEvent pushes a keyboard event to the event queue.
-func (w *x11Window) dispatchKeyEvent(key gpucontext.Key, mods gpucontext.Modifiers, pressed bool) {
+func (w *x11Window) dispatchKeyEvent(key gpucontext.Key, mods gpucontext.Modifiers, pressed bool, layoutText string) {
 	evType := EventTypeKeyDown
 	if !pressed {
 		evType = EventTypeKeyUp
 	}
-	w.queueEvent(PlatformEvent{Type: evType, Key: key, Mods: mods})
+	w.queueEvent(PlatformEvent{Type: evType, Key: key, Mods: mods, LayoutText: layoutText})
 }
 
 // handleKeyEvent processes a key press or release event.
@@ -1966,8 +1971,6 @@ func (p *Platform) handleKeyEvent(w *x11Window, keycode uint8, state uint16, pre
 		return
 	}
 
-	w.dispatchKeyEvent(key, mods, pressed)
-
 	// Evdev keycode for xkbcommon: X11 keycode - 8
 	evdevKey := uint32(keycode) - 8
 
@@ -1979,6 +1982,12 @@ func (p *Platform) handleKeyEvent(w *x11Window, keycode uint8, state uint16, pre
 	group := p.xkbGroup
 	preferServerKeymap := p.preferServerKeymap
 	p.mu.Unlock()
+
+	layoutText := ""
+	if pressed {
+		layoutText = layoutTextForKey(keycode, mods, group, xkbState, keymap, preferServerKeymap)
+	}
+	w.dispatchKeyEvent(key, mods, pressed, layoutText)
 
 	if pressed {
 		// Dead keys and the Compose key: the key goes through xkbcommon's
@@ -2025,6 +2034,33 @@ func (p *Platform) handleKeyEvent(w *x11Window, keycode uint8, state uint16, pre
 			dispatchServerKeymapText(w, keymap, keycode, mods, group)
 		}
 	}
+}
+
+// layoutTextForKey answers LayoutText for a pressed key: the text the active
+// layout prints with Shift and Caps Lock applied. Ctrl, Alt and Meta do not
+// change the level of an XKB layout, so the state's own text lookup is the
+// layout text; xkbcommon's compose/dead-key feed is not used here, so a dead
+// key or Compose key has no layout text of its own. Control text the layout
+// assigns (Return "\r", Tab "\t", Escape "\x1b") is kept.
+func layoutTextForKey(keycode uint8, mods gpucontext.Modifiers, group int, xkbState *xkbcommon.Handle, keymap *KeyboardMapping, preferServerKeymap bool) string {
+	evdevKey := uint32(keycode) - 8
+	if preferServerKeymap && keymap != nil {
+		sym := keymap.KeycodeToKeysymGroup(keycode, mods&gpucontext.ModShift != 0, mods&gpucontext.ModCapsLock != 0, group)
+		return LayoutTextFromKeysym(sym)
+	}
+	if xkbState != nil && xkbState.Ready() {
+		if s := xkbState.KeyGetUtf8(evdevKey); s != "" {
+			return s
+		}
+		if sym := Keysym(xkbState.KeyGetOneSym(evdevKey)); sym != 0 {
+			return LayoutTextFromKeysym(sym)
+		}
+	}
+	if keymap != nil {
+		sym := keymap.KeycodeToKeysymGroup(keycode, mods&gpucontext.ModShift != 0, mods&gpucontext.ModCapsLock != 0, group)
+		return LayoutTextFromKeysym(sym)
+	}
+	return ""
 }
 
 // dispatchComposedText feeds a pressed key's keysym to xkbcommon's compose
