@@ -109,15 +109,15 @@ func main() {
 		cc.addPointsMenu(app, &currentRenderer, &animToken, coords.name)
 	})
 
-	app.EventSource().OnKeyPress(func(key gpucontext.Key, mods gpucontext.Modifiers) {
-		if key == gpucontext.KeySpace {
+	app.EventSource().OnKeyPress(func(ev gpucontext.KeyEvent) {
+		if ev.Key == gpucontext.KeySpace {
 			toggleAnimation(app, &animToken)
 		}
-		if key == gpucontext.KeyQ && mods.HasSuper() { // ⌘+q
+		if ev.Key == gpucontext.KeyQ && ev.Mods.HasSuper() { // ⌘+q
 			currentRenderer.Load().(*renderer).release()
 			app.Quit()
 		}
-		if key == gpucontext.KeyW && mods.HasSuper() { // ⌘+w
+		if ev.Key == gpucontext.KeyW && ev.Mods.HasSuper() { // ⌘+w
 			if animToken.Load() != nil { // reduce GPU load by suspending animation while the primary window is hidden
 				animToken.Swap(nil)
 			}
