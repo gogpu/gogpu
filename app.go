@@ -932,8 +932,6 @@ func (a *App) processEventsMultiThread() {
 	// Collect all events first, then process.
 	// This allows us to coalesce resize events.
 	var lastResize *platform.Event
-	a.pumpedEvents = a.pumpedEvents[:0]
-
 	for {
 		event := a.manager.PollEvents()
 		if event.Type == platform.EventNone {
@@ -943,7 +941,6 @@ func (a *App) processEventsMultiThread() {
 	}
 
 	// Classify events by type and window.
-	a.secondaryResizes = a.secondaryResizes[:0]
 	for i := range a.pumpedEvents {
 		lastResize, a.secondaryResizes = a.classifyEvent(&a.pumpedEvents[i], lastResize, a.secondaryResizes)
 	}
@@ -982,6 +979,13 @@ func (a *App) processEventsMultiThread() {
 	if a.eventSource != nil {
 		a.eventSource.dispatchEndFrame()
 	}
+
+	// The buffers are kept for the next pump, but their events end with this
+	// one: clear them, so no IME text or dropped path stays reachable.
+	clear(a.pumpedEvents)
+	a.pumpedEvents = a.pumpedEvents[:0]
+	clear(a.secondaryResizes)
+	a.secondaryResizes = a.secondaryResizes[:0]
 }
 
 // handleSecondaryResize resizes a secondary window's surface on the render thread.
