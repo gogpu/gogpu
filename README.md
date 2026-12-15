@@ -229,8 +229,8 @@ format := provider.SurfaceFormat()
 
 // Get gpucontext.EventSource for UI frameworks
 events := app.EventSource()
-events.OnKeyPress(func(key gpucontext.Key, mods gpucontext.Modifiers) {
-    // Handle keyboard input
+events.OnKeyPress(func(ev gpucontext.KeyEvent) {
+    // Handle keyboard input (ev.Key, ev.Mods)
 })
 events.OnMousePress(func(button gpucontext.MouseButton, x, y float64) {
     // Handle mouse click
@@ -412,8 +412,8 @@ w2.SetOnPointer(func(ev gpucontext.PointerEvent) {
 })
 
 // App-level: receives from ANY focused window
-app.EventSource().OnKeyPress(func(key gpucontext.Key, mods gpucontext.Modifiers) {
-    if key == gpucontext.KeyN && mods.HasControl() {
+app.EventSource().OnKeyPress(func(ev gpucontext.KeyEvent) {
+    if ev.Key == gpucontext.KeyN && ev.Mods.HasControl() {
         // Ctrl+N works regardless of which window is focused
     }
 })

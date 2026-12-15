@@ -644,8 +644,8 @@ func TestHostLoop_PumpEventsDispatches(t *testing.T) {
 
 	var pressedKey, releasedKey gpucontext.Key
 	var resizeWidth, resizeHeight int
-	app.EventSource().OnKeyPress(func(key gpucontext.Key, _ gpucontext.Modifiers) { pressedKey = key })
-	app.EventSource().OnKeyRelease(func(key gpucontext.Key, _ gpucontext.Modifiers) { releasedKey = key })
+	app.EventSource().OnKeyPress(func(ev gpucontext.KeyEvent) { pressedKey = ev.Key })
+	app.EventSource().OnKeyRelease(func(ev gpucontext.KeyEvent) { releasedKey = ev.Key })
 	app.OnResize(func(width, height int) { resizeWidth, resizeHeight = width, height })
 
 	loop.PumpEvents()

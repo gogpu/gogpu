@@ -103,8 +103,8 @@ func main() {
 	fmt.Println("  4  Save File")
 	fmt.Println("  Q  Quit")
 
-	app.EventSource().OnKeyPress(func(key gpucontext.Key, _ gpucontext.Modifiers) {
-		switch key {
+	app.EventSource().OnKeyPress(func(ev gpucontext.KeyEvent) {
+		switch ev.Key {
 		case gpucontext.Key1:
 			openOne()
 		case gpucontext.Key2:

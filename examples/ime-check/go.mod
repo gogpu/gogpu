@@ -5,7 +5,7 @@ go 1.27.0
 require (
 	github.com/gogpu/gg v0.52.9
 	github.com/gogpu/gogpu v0.0.0
-	github.com/gogpu/gpucontext v0.32.2
+	github.com/gogpu/gpucontext v0.32.3
 )
 
 require (

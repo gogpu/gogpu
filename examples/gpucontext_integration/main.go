@@ -37,8 +37,8 @@ func main() {
 	events := app.EventSource()
 
 	// Register event callbacks for UI frameworks
-	events.OnKeyPress(func(key gpucontext.Key, mods gpucontext.Modifiers) {
-		fmt.Printf("Key pressed: %v, modifiers: %v\n", key, mods)
+	events.OnKeyPress(func(ev gpucontext.KeyEvent) {
+		fmt.Printf("Key pressed: %v, modifiers: %v\n", ev.Key, ev.Mods)
 	})
 
 	events.OnMouseMove(func(x, y float64) {

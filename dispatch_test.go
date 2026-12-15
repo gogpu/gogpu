@@ -39,7 +39,7 @@ func TestEventSource_CallbacksSurviveInit(t *testing.T) {
 
 	var received bool
 	es := app.EventSource()
-	es.OnKeyPress(func(key gpucontext.Key, mods gpucontext.Modifiers) {
+	es.OnKeyPress(func(gpucontext.KeyEvent) {
 		received = true
 	})
 
@@ -108,8 +108,8 @@ func TestDispatchKeyEvent_ReachesEventSource(t *testing.T) {
 	addTestWindow(app, id)
 
 	var esKey gpucontext.Key
-	app.eventSource.onKeyPress = func(key gpucontext.Key, mods gpucontext.Modifiers) {
-		esKey = key
+	app.eventSource.onKeyPress = func(ev gpucontext.KeyEvent) {
+		esKey = ev.Key
 	}
 
 	app.dispatchKeyEvent(&platform.Event{
@@ -134,7 +134,7 @@ func TestDispatchKeyEvent_ReachesBothWindowAndEventSource(t *testing.T) {
 	w.SetOnKeyPress(func(gpucontext.Key, gpucontext.Modifiers) {
 		windowCalled = true
 	})
-	app.eventSource.onKeyPress = func(gpucontext.Key, gpucontext.Modifiers) {
+	app.eventSource.onKeyPress = func(gpucontext.KeyEvent) {
 		esCalled = true
 	}
 
@@ -537,8 +537,8 @@ func TestDispatch_MultiWindow_EventSourceReceivesAll(t *testing.T) {
 	addTestWindow(app, id2)
 
 	var esKeys []gpucontext.Key
-	app.eventSource.onKeyPress = func(key gpucontext.Key, mods gpucontext.Modifiers) {
-		esKeys = append(esKeys, key)
+	app.eventSource.onKeyPress = func(ev gpucontext.KeyEvent) {
+		esKeys = append(esKeys, ev.Key)
 	}
 
 	app.dispatchKeyEvent(&platform.Event{
@@ -702,7 +702,7 @@ func TestClassifyEvent_KeyDownIntegration(t *testing.T) {
 	w.SetOnKeyPress(func(gpucontext.Key, gpucontext.Modifiers) {
 		windowCalled = true
 	})
-	app.eventSource.onKeyPress = func(gpucontext.Key, gpucontext.Modifiers) {
+	app.eventSource.onKeyPress = func(gpucontext.KeyEvent) {
 		esCalled = true
 	}
 
