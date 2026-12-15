@@ -23,6 +23,15 @@ import (
 //	}
 //	loop.Stop()
 //
+// Preview: HostLoop is an early preview of the caller-owned loop and is not
+// complete. Still open are starting the loop without a window and the
+// per-window lifecycle (NewWindow, Destroy, ReplaceDevice), error results
+// from BeginFrame and EndFrame and HostLoop.Err(), per-window resize and
+// failed-configure reporting, RequiredLimits/ForceFallbackAdapter, the
+// surface-qualified startup (the adapter and device created from the first
+// window's surface), and the per-window provider/WindowIdentity API. The API
+// may change until the feature is announced as a MINOR.
+//
 // Threads: every call must run on the thread that called Start, which must be
 // the OS main thread, locked with runtime.LockOSThread by the caller. This is
 // documented, not checked, as for Run. gogpu runs no render thread for a
