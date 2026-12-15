@@ -147,6 +147,52 @@ func TestMacIMECommitAndCommandInOneKey(t *testing.T) {
 	}
 }
 
+func TestMacIMECommandShortcutDropsOrdinaryText(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mods gpucontext.Modifiers
+		text string
+		want rune
+	}{
+		{name: "Command shortcut", mods: gpucontext.ModSuper, text: "o"},
+		{name: "Command and Shift shortcut", mods: gpucontext.ModSuper | gpucontext.ModShift, text: "O"},
+		{name: "Option-produced text", mods: gpucontext.ModAlt, text: "ø", want: 'ø'},
+		{name: "ordinary text", text: "o", want: 'o'},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newMacIMEWindow()
+			w.modifiers = tc.mods
+			if !w.handleMacInsertText(macIMEString(t, tc.text), 0, 0) {
+				t.Fatal("insertText was rejected")
+			}
+			got := popMacIMEEvents(w)
+			if tc.want == 0 {
+				if len(got) != 0 {
+					t.Fatalf("shortcut produced events: %#v", got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].Type != EventChar || got[0].Char != tc.want {
+				t.Fatalf("text events = %#v, want EventChar %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMacIMECompositionCommitIgnoresSuperModifier(t *testing.T) {
+	w := newMacIMEWindow()
+	w.modifiers = gpucontext.ModSuper
+	w.handleMacSetMarkedText(macIMEString(t, "한"), 1, 0, 0, 0)
+	popMacIMEEvents(w)
+	if !w.handleMacInsertText(macIMEString(t, "한"), 0, 0) {
+		t.Fatal("commit was rejected")
+	}
+	got := popMacIMEEvents(w)
+	if len(got) != 1 || got[0].Type != EventIMECompositionEnd || got[0].IMEPayload() == nil || got[0].IMEPayload().Committed != "한" {
+		t.Fatalf("commit events = %#v, want one composition end with committed text", got)
+	}
+}
+
 func TestMacIMEUnhandledCommandCancelsPreedit(t *testing.T) {
 	w := newMacIMEWindow()
 	w.handleMacSetMarkedText(macIMEString(t, "ni"), 2, 0, 0, 0)
