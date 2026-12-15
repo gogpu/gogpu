@@ -36,6 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   events.OnKeyPress(func(ev gpucontext.KeyEvent) { /* ev.Key, ev.Mods */ })
   ```
 
+- **Dependencies: wgpu v0.35.9 → v0.35.10.** wgpu v0.35.10 is a PATCH release with no public API change: Metal
+  uploads the `_buffer_sizes` table only for an entry point that uses a runtime-sized array (#484, by
+  @cssbruno), and the release moves its gpucontext requirement to v0.32.3.
+
 ### Fixed
 
 - **X11 `Maximize` and `IsMaximized` through `_NET_WM_STATE`** (#498). `Window.Maximize` sends the EWMH
