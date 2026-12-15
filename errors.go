@@ -42,7 +42,10 @@ var (
 	// ErrInvalidTextureType is returned when a texture has an unexpected type.
 	ErrInvalidTextureType = errors.New("gogpu: texture must be *Texture")
 
-	// ErrHostLoopStarted is returned by Run while a HostLoop owns the loop,
-	// and by HostLoop.Start when it already does.
+	// ErrHostLoopStarted is returned by Run and HostLoop.Start when a
+	// HostLoop or Run has already started the App: from that loop's own
+	// callbacks, such as OnSurfaceAvailable and OnUpdate, and after it has
+	// stopped, since an App starts once. A start that failed leaves the App
+	// free to start again.
 	ErrHostLoopStarted = errors.New("gogpu: a HostLoop has started")
 )
