@@ -5,6 +5,7 @@ package darwin
 import (
 	"errors"
 	"runtime"
+	"strings"
 	"sync"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -47,21 +48,31 @@ var (
 		kbGetLayoutType           unsafe.Pointer
 		cfStringCreateWithCString unsafe.Pointer
 		tisCopyForLanguage        unsafe.Pointer
+		tisCreateInputSourceList  unsafe.Pointer
+		cfArrayGetCount           unsafe.Pointer
+		cfArrayGetValueAtIndex    unsafe.Pointer
+		cfStringGetCString        unsafe.Pointer
 
-		// unicodeKeyLayoutData is the CFStringRef value of the exported
-		// kTISPropertyUnicodeKeyLayoutData symbol (the symbol's address holds
-		// the pointer).
+		// unicodeKeyLayoutData and inputSourceIDProp are the CFStringRef values
+		// of the exported kTISPropertyUnicodeKeyLayoutData and
+		// kTISPropertyInputSourceID symbols (each symbol's address holds the
+		// pointer).
 		unicodeKeyLayoutData unsafe.Pointer
+		inputSourceIDProp    unsafe.Pointer
 
-		cifCopyCurrent    *types.CallInterface // () -> pointer
-		cifGetProperty    *types.CallInterface // (pointer, pointer) -> pointer
-		cifGetBytePtr     *types.CallInterface // (pointer) -> pointer
-		cifRelease        *types.CallInterface // (pointer) -> void
-		cifKbdType        *types.CallInterface // () -> uint8
-		cifKbLayoutType   *types.CallInterface // (int16) -> uint32
-		cifCFStringCreate *types.CallInterface // (ptr, ptr, uint32) -> ptr
-		cifTISCopyForLang *types.CallInterface // (ptr) -> ptr
-		cifKeyTranslate   *types.CallInterface
+		cifCopyCurrent        *types.CallInterface // () -> pointer
+		cifGetProperty        *types.CallInterface // (pointer, pointer) -> pointer
+		cifGetBytePtr         *types.CallInterface // (pointer) -> pointer
+		cifRelease            *types.CallInterface // (pointer) -> void
+		cifKbdType            *types.CallInterface // () -> uint8
+		cifKbLayoutType       *types.CallInterface // (int16) -> uint32
+		cifCFStringCreate     *types.CallInterface // (ptr, ptr, uint32) -> ptr
+		cifTISCopyForLang     *types.CallInterface // (ptr) -> ptr
+		cifTISCreateList      *types.CallInterface // (ptr, uint8) -> ptr
+		cifCFArrayCount       *types.CallInterface // (ptr) -> int64
+		cifCFArrayValueAt     *types.CallInterface // (ptr, int64) -> ptr
+		cifCFStringGetCString *types.CallInterface // (ptr, ptr, int64, uint32) -> uint8
+		cifKeyTranslate       *types.CallInterface
 	}
 )
 
@@ -100,9 +111,13 @@ func loadKeyboardLayout() error {
 		{layoutFFI.libHIToolbox, "LMGetKbdType", &layoutFFI.lmGetKbdType},
 		{layoutFFI.libHIToolbox, "KBGetLayoutType", &layoutFFI.kbGetLayoutType},
 		{layoutFFI.libHIToolbox, "TISCopyInputSourceForLanguage", &layoutFFI.tisCopyForLanguage},
+		{layoutFFI.libHIToolbox, "TISCreateInputSourceList", &layoutFFI.tisCreateInputSourceList},
 		{layoutFFI.libCoreFoundation, "CFDataGetBytePtr", &layoutFFI.cfDataGetBytePtr},
 		{layoutFFI.libCoreFoundation, "CFRelease", &layoutFFI.cfRelease},
 		{layoutFFI.libCoreFoundation, "CFStringCreateWithCString", &layoutFFI.cfStringCreateWithCString},
+		{layoutFFI.libCoreFoundation, "CFArrayGetCount", &layoutFFI.cfArrayGetCount},
+		{layoutFFI.libCoreFoundation, "CFArrayGetValueAtIndex", &layoutFFI.cfArrayGetValueAtIndex},
+		{layoutFFI.libCoreFoundation, "CFStringGetCString", &layoutFFI.cfStringGetCString},
 	}
 	for _, s := range symbols {
 		if *s.dst, err = ffi.GetSymbol(s.lib, s.name); err != nil {
@@ -117,6 +132,12 @@ func loadKeyboardLayout() error {
 		return err
 	}
 	layoutFFI.unicodeKeyLayoutData = *(*unsafe.Pointer)(propSym)
+
+	idSym, err := ffi.GetSymbol(layoutFFI.libHIToolbox, "kTISPropertyInputSourceID")
+	if err != nil {
+		return err
+	}
+	layoutFFI.inputSourceIDProp = *(*unsafe.Pointer)(idSym)
 
 	layoutFFI.cifCopyCurrent = &types.CallInterface{}
 	if err := ffi.PrepareCallInterface(layoutFFI.cifCopyCurrent, types.DefaultCall,
@@ -173,6 +194,39 @@ func loadKeyboardLayout() error {
 		}); err != nil {
 		return err
 	}
+	layoutFFI.cifTISCreateList = &types.CallInterface{}
+	if err := ffi.PrepareCallInterface(layoutFFI.cifTISCreateList, types.DefaultCall,
+		types.PointerTypeDescriptor, []*types.TypeDescriptor{
+			types.PointerTypeDescriptor,
+			types.UInt8TypeDescriptor,
+		}); err != nil {
+		return err
+	}
+	layoutFFI.cifCFArrayCount = &types.CallInterface{}
+	if err := ffi.PrepareCallInterface(layoutFFI.cifCFArrayCount, types.DefaultCall,
+		types.SInt64TypeDescriptor, []*types.TypeDescriptor{
+			types.PointerTypeDescriptor,
+		}); err != nil {
+		return err
+	}
+	layoutFFI.cifCFArrayValueAt = &types.CallInterface{}
+	if err := ffi.PrepareCallInterface(layoutFFI.cifCFArrayValueAt, types.DefaultCall,
+		types.PointerTypeDescriptor, []*types.TypeDescriptor{
+			types.PointerTypeDescriptor,
+			types.SInt64TypeDescriptor,
+		}); err != nil {
+		return err
+	}
+	layoutFFI.cifCFStringGetCString = &types.CallInterface{}
+	if err := ffi.PrepareCallInterface(layoutFFI.cifCFStringGetCString, types.DefaultCall,
+		types.UInt8TypeDescriptor, []*types.TypeDescriptor{
+			types.PointerTypeDescriptor,
+			types.PointerTypeDescriptor,
+			types.SInt64TypeDescriptor,
+			types.UInt32TypeDescriptor,
+		}); err != nil {
+		return err
+	}
 	layoutFFI.cifKeyTranslate = &types.CallInterface{}
 	if err := ffi.PrepareCallInterface(layoutFFI.cifKeyTranslate, types.DefaultCall,
 		types.SInt32TypeDescriptor, []*types.TypeDescriptor{
@@ -190,6 +244,27 @@ func loadKeyboardLayout() error {
 		return err
 	}
 	return nil
+}
+
+// isTextKeyCode reports whether the layout can assign text to keyCode:
+// character keys, the layout control keys (Return, Tab, Space, Backspace,
+// Escape) and the keypad keys. Modifiers, function keys, arrows, navigation
+// and media keys answer no LayoutText: UCKeyTranslate returns their legacy
+// control codes there (0x10 for F1, 0x1C for the left arrow), which are not
+// text.
+func isTextKeyCode(keyCode uint16) bool {
+	switch {
+	case keyCode <= 0x33: // ANSI keys, ISO Section, Return, Tab, Space, Backspace
+		return true
+	case keyCode == 0x34 || keyCode == 0x35: // keypad Enter on portables, Escape
+		return true
+	case keyCode == 0x41 || keyCode == 0x43 || keyCode == 0x45 ||
+		keyCode == 0x4B || keyCode == 0x4C || keyCode == 0x4E ||
+		keyCode == 0x51 || (keyCode >= 0x52 && keyCode <= 0x59) ||
+		keyCode == 0x5B || keyCode == 0x5C || (keyCode >= 0x5D && keyCode <= 0x5F):
+		return true // keypad: . * / + Enter - = 0-9 8 9 and the ISO/JIS extra keys
+	}
+	return false
 }
 
 // CorrectISOKeyCode compensates for UCKeyTranslate swapping the ISO Section
@@ -234,6 +309,77 @@ func releaseCF(ref unsafe.Pointer) {
 		unsafe.Pointer(&discard), []unsafe.Pointer{unsafe.Pointer(&ref)})
 }
 
+// cfStringToGo copies a CFString into a Go string ("" when it does not fit or
+// is not convertible).
+func cfStringToGo(ref unsafe.Pointer) string {
+	buf := make([]byte, 64)
+	refSlot := ref
+	bufPtr := unsafe.Pointer(&buf[0])
+	size := int64(len(buf))
+	encoding := uint32(kCFStringEncodingUTF8)
+	var ok uint8
+	args := [4]unsafe.Pointer{
+		unsafe.Pointer(&refSlot),
+		unsafe.Pointer(&bufPtr),
+		unsafe.Pointer(&size),
+		unsafe.Pointer(&encoding),
+	}
+	if _, err := ffi.CallFunction(layoutFFI.cifCFStringGetCString, layoutFFI.cfStringGetCString,
+		unsafe.Pointer(&ok), args[:]); err != nil || ok == 0 {
+		return ""
+	}
+	for i, b := range buf {
+		if b == 0 {
+			return string(buf[:i])
+		}
+	}
+	return string(buf)
+}
+
+// findInputSource returns an installed input source whose identifier is one
+// of ids, borrowed from owner (a retained CFArray the caller releases).
+func findInputSource(ids ...string) (source, owner unsafe.Pointer, ok bool) {
+	var props unsafe.Pointer // NULL: every input source
+	includeAll := uint8(1)
+	var sources unsafe.Pointer
+	listArgs := [2]unsafe.Pointer{unsafe.Pointer(&props), unsafe.Pointer(&includeAll)}
+	if _, err := ffi.CallFunction(layoutFFI.cifTISCreateList, layoutFFI.tisCreateInputSourceList,
+		unsafe.Pointer(&sources), listArgs[:]); err != nil || sources == nil {
+		return nil, nil, false
+	}
+	var count int64
+	countArgs := [1]unsafe.Pointer{unsafe.Pointer(&sources)}
+	if _, err := ffi.CallFunction(layoutFFI.cifCFArrayCount, layoutFFI.cfArrayGetCount,
+		unsafe.Pointer(&count), countArgs[:]); err != nil || count <= 0 {
+		releaseCF(sources)
+		return nil, nil, false
+	}
+	propKey := layoutFFI.inputSourceIDProp
+	for i := int64(0); i < count; i++ {
+		var src unsafe.Pointer
+		idx := i
+		valueArgs := [2]unsafe.Pointer{unsafe.Pointer(&sources), unsafe.Pointer(&idx)}
+		if _, err := ffi.CallFunction(layoutFFI.cifCFArrayValueAt, layoutFFI.cfArrayGetValueAtIndex,
+			unsafe.Pointer(&src), valueArgs[:]); err != nil || src == nil {
+			continue
+		}
+		var idRef unsafe.Pointer
+		propArgs := [2]unsafe.Pointer{unsafe.Pointer(&src), unsafe.Pointer(&propKey)}
+		if _, err := ffi.CallFunction(layoutFFI.cifGetProperty, layoutFFI.tisGetInputSourceProperty,
+			unsafe.Pointer(&idRef), propArgs[:]); err != nil || idRef == nil {
+			continue
+		}
+		id := cfStringToGo(idRef)
+		for _, want := range ids {
+			if id == want {
+				return src, sources, true
+			}
+		}
+	}
+	releaseCF(sources)
+	return nil, nil, false
+}
+
 // layoutTextFromSource translates keyCode through the input source's keyboard
 // layout. dead reports a dead-key start; its spacing character, when the
 // layout has one, is the text. ok is false when the source has no layout data.
@@ -250,6 +396,9 @@ func layoutTextFromSource(inputSource unsafe.Pointer, keyCode uint16, flags NSEv
 	if _, err := ffi.CallFunction(layoutFFI.cifGetBytePtr, layoutFFI.cfDataGetBytePtr,
 		unsafe.Pointer(&layoutPtr), byteArgs[:]); err != nil || layoutPtr == nil {
 		return "", false, false
+	}
+	if !isTextKeyCode(keyCode) {
+		return "", false, true
 	}
 	var kbdType uint8
 	if _, err := ffi.CallFunction(layoutFFI.cifKbdType, layoutFFI.lmGetKbdType,
@@ -329,6 +478,16 @@ func LayoutTextForKey(keyCode uint16, flags NSEventModifierFlags) string {
 // the system has no keyboard layout for the language.
 func LayoutTextForLanguage(language string, keyCode uint16, flags NSEventModifierFlags) (text string, dead bool, ok bool) {
 	if err := initKeyboardLayout(); err != nil {
+		return "", false, false
+	}
+	// Spanish resolves by its installed layout identifiers: the standard
+	// Spanish layout is the ISO one, and the language lookup can answer a
+	// different layout when no Spanish source is enabled.
+	if strings.EqualFold(language, "es") {
+		if source, owner, found := findInputSource("com.apple.keylayout.Spanish-ISO", "com.apple.keylayout.Spanish"); found {
+			defer releaseCF(owner)
+			return layoutTextFromSource(source, keyCode, flags)
+		}
 		return "", false, false
 	}
 	cstr := make([]byte, len(language)+1)
