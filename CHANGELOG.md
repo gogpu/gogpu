@@ -11,6 +11,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`HostLoop`: the caller-owned main loop (preview)** (#517, by @dvoyni). `NewHostLoop(app)` lets a host that
+  owns its main loop — a game engine, an editor — drive an `App` one step at a time: `Start`, `PumpEvents`,
+  `Running`, `ConsumeRedrawRequest`, `BeginFrame`, `EndFrame` and `Stop`, all on the OS main thread that `Start`
+  ran on, with no render thread; `Run` is rebuilt on the same steps. `PumpEvents` drains platform events and
+  dispatches the callbacks without drawing, waits only while the user drags a move or resize, allocates nothing
+  when no event is pending, and delivers `OnSurfaceLost` and `OnDeviceLost` as `Run` does. `BeginFrame` returns
+  `ok=false` without acquiring for a hidden, zero-size or frame-gated window, or when the acquire fails;
+  `ConsumeRedrawRequest` lets a host draw on demand; `Stop` does nothing unless `Start` succeeded. Once `Run` or
+  a `HostLoop` has started the app, `Run` and `Start` return `ErrHostLoopStarted` — from that loop's own
+  callbacks too and after it stops; a start that fails leaves the app free to start again.
+
+  **Preview:** this is the first step of the HostLoop work (ADR-073) and is announced as a MINOR only when
+  complete. Still missing: the rest of the base stack — starting the loop without a window and per-window
+  lifecycle (`NewWindow`, `Destroy`, `ReplaceDevice`), `BeginFrame`/`EndFrame` error results and
+  `HostLoop.Err()`, per-window resize handling and failed-configure reporting, `RequiredLimits`/
+  `ForceFallbackAdapter`, and the surface-qualified startup (first `NewWindow` → adapter → `RequestDevice`) —
+  and the per-window provider/`WindowIdentity` API.
+
 - **`Config.RequiredFeatures` and `Config.WithRequiredFeatures(features gputypes.Features)`** (#510, by @dvoyni).
   The optional device features the app asks for, passed to `Adapter.RequestDevice`; before, the device was
   created with no optional features, so a consumer reaching for one through `DeviceProvider` could not use it.
@@ -18,6 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   those the adapter lacks and those it supports.
 
 ### Changed
+
+- **Input edges clear at the start of each frame** (#517, by @dvoyni). `JustPressed`, `JustReleased` and
+  `Mouse.Delta` are now cleared at the start of each frame instead of after `onUpdate`: once per `Run` frame
+  and at each `HostLoop.PumpEvents`, so `OnDraw` sees the same edges `onUpdate` saw. `onUpdate` is unchanged.
 
 - **gpucontext v0.32.3: `EventSource.OnKeyPress` and `OnKeyRelease` take `gpucontext.KeyEvent`.** The
   event-source adapter now maps the callbacks to the canonical `KeyEvent` (`Key`, `Mods`, and `Pressed` set to
@@ -40,7 +62,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   uploads the `_buffer_sizes` table only for an entry point that uses a runtime-sized array (#484, by
   @cssbruno), and the release moves its gpucontext requirement to v0.32.3.
 
+### Performance
+
+- **Windows event pump allocates less** (#517, by @dvoyni). The `PeekMessage` pump and the window procedure's
+  key, mouse and size paths call Win32 through `syscall.SyscallN` instead of `LazyProc.Call`, which
+  heap-allocated its arguments on every call; a typed ASCII character reaches the text-input callbacks without
+  allocating its string.
+
 ### Fixed
+
+- **A window that fails to open no longer leaks the platform** (#517, by @dvoyni). When the platform started and
+  its first window could not be created, `Run` returned the error without destroying the platform manager; it is
+  now destroyed, for `Run` and `HostLoop.Start`.
 
 - **X11 `Maximize` and `IsMaximized` through `_NET_WM_STATE`** (#498). `Window.Maximize` sends the EWMH
   `_NET_WM_STATE` add/remove client message with `_NET_WM_STATE_MAXIMIZED_VERT`/`_NET_WM_STATE_MAXIMIZED_HORZ`,
