@@ -7,12 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.56.4] - 2026-12-16
+
+### Changed
+
+- **Dependencies: wgpu v0.35.11 → v0.35.12.** wgpu v0.35.12 is a PATCH with no public API change: GLES
+  `CopyTextureToBuffer` now writes the copied rows into the GL buffer as well as its CPU shadow, so GLES
+  buffer-to-buffer copies, vertex fetches and shader reads of copied textures see the data (#518, by @samyfodil);
+  Metal point-list pipelines draw points at one pixel (#521, by @samyfodil). It carries goffi v0.6.10 and,
+  indirectly through wgpu, webgpu v0.6.2 (a PATCH with the same goffi bump only).
+- **Dependencies: goffi v0.6.9 → v0.6.10.** goffi v0.6.10 is a PATCH with no API change: arm64 small-struct
+  alignment and Windows arm64 variadic calls in X registers (#158); by-reference struct copies pooled on Windows
+  amd64/arm64, with no per-call allocation when the copy fits the 512-byte inline buffer (#159); System V amd64
+  refilled argument blocks keep their inline stack words (#161).
+
 ### Fixed
 
-- **macOS: a Command shortcut no longer types its letter while the IME is enabled** (#635, follow-up to #617).
-  The non-composition `insertText:` path queued an `EventChar` for the chord's text whatever the modifiers;
-  `dispatchMacInsertedText` now returns when Command is held, as `dispatchCharacters` does with the IME off.
-  Committed composition text is not filtered.
+- **macOS: a Command shortcut no longer types its letter while the IME is enabled** (#638, fixes #635, follow-up
+  to #617 by @janearc). The non-composition `insertText:` path queued an `EventChar` for the chord's text whatever
+  the modifiers; `dispatchMacInsertedText` now returns when Command is held, as `dispatchCharacters` does with the
+  IME off. Committed composition text is not filtered.
+- **Windows tests: the layout tests no longer leave loaded keyboard layouts behind** (#639). `loadTestLayout`
+  loaded the U.S., Spanish and German layouts with `LoadKeyboardLayoutW` and never unloaded them, so every test
+  run left Spanish and German in the session's loaded-layout list, visible in the language switcher, until logoff.
+  `TestMain` now snapshots the loaded layouts before the first test load and unloads only the unique HKLs the tests
+  added; loads pass `KLF_NOTTELLSHELL`. Test-only change, no library code.
 
 ## [0.56.3] - 2026-12-15
 
