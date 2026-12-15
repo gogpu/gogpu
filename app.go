@@ -47,7 +47,7 @@ type App struct {
 	manager           platform.PlatformManager // process-level (multi-window)
 	platWindow        platform.PlatformWindow  // primary window (per-window ops)
 	startedWindow     platform.PlatformWindow  // primary window HostLoop.Start created; kept for Stop after a close clears platWindow
-	hostLoopStarted   bool                     // a HostLoop owns the loop, so Run refuses
+	loopOwner         loopOwner                // the loop that started the app; set before its startup callbacks run
 	renderer          *Renderer
 	primaryPlatformID platform.WindowID
 
@@ -482,10 +482,10 @@ var _ ResourceTracker = (*App)(nil)
 //
 // This ensures the window never shows "Not Responding" during heavy
 // GPU operations like swapchain recreation (vkDeviceWaitIdle).
+//
+// Run returns ErrHostLoopStarted when a HostLoop or another Run has started
+// the app, from its own callbacks too, and after either has stopped.
 func (a *App) Run() error {
-	if a.hostLoopStarted {
-		return ErrHostLoopStarted
-	}
 	// Lock main goroutine to OS main thread.
 	// Required for Win32/Cocoa window operations.
 	runtime.LockOSThread()
@@ -501,7 +501,7 @@ func (a *App) Run() error {
 	// Future: an independent render thread running on its own schedule would
 	// eliminate this callback entirely. See ROADMAP.md for details.
 	loop := HostLoop{app: a}
-	if err := loop.start(thread.NewRenderLoop(), a.modalFrameTick); err != nil {
+	if err := loop.start(loopOwnerRun, thread.NewRenderLoop(), a.modalFrameTick); err != nil {
 		return err
 	}
 	defer loop.Stop()

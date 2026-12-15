@@ -83,19 +83,26 @@ func mockedPlatform(t *testing.T, window platform.PlatformWindow, events ...plat
 // startedHostLoop does.
 func startedSoftwareHostLoop(t *testing.T, window platform.PlatformWindow, events ...platform.Event) (*App, *HostLoop, *queuedEventManager) {
 	t.Helper()
+	app, manager := softwareApp(t, window, events...)
+	loop := NewHostLoop(app)
+	if err := loop.Start(); err != nil {
+		t.Fatalf("Start on the software backend: %v", err)
+	}
+	return app, loop, manager
+}
+
+// softwareApp makes an App on wgpu's software backend whose start opens
+// window on the mock platform, for a test to set callbacks on before it
+// starts. It locks the test to its OS thread, as startedHostLoop does.
+func softwareApp(t *testing.T, window platform.PlatformWindow, events ...platform.Event) (*App, *queuedEventManager) {
+	t.Helper()
 	runtime.LockOSThread()
 	t.Cleanup(runtime.UnlockOSThread)
 	manager := &queuedEventManager{mockManagerWithWindow: mockManagerWithWindow{win: window}, events: events}
 	oldManager := newPlatformManagerFn
 	newPlatformManagerFn = func() platform.PlatformManager { return manager }
 	t.Cleanup(func() { newPlatformManagerFn = oldManager })
-
-	app := NewApp(DefaultConfig().WithGraphicsAPI(types.GraphicsAPISoftware))
-	loop := NewHostLoop(app)
-	if err := loop.Start(); err != nil {
-		t.Fatalf("Start on the software backend: %v", err)
-	}
-	return app, loop, manager
+	return NewApp(DefaultConfig().WithGraphicsAPI(types.GraphicsAPISoftware)), manager
 }
 
 // enabledStats turns frame stats on for the test: a failed acquire records a
@@ -203,6 +210,100 @@ func TestHostLoop_PumpEventsDeliversDeviceLossAndStopsRunning(t *testing.T) {
 	}
 	if loop.Running() {
 		t.Error("Running after a device loss: got true, want false")
+	}
+}
+
+func TestHostLoop_StartFromOnSurfaceAvailableKeepsOuterStart(t *testing.T) {
+	window := &mockWindow{width: 800, height: 600}
+	mockedPlatform(t, window)
+	runtime.LockOSThread()
+	t.Cleanup(runtime.UnlockOSThread)
+	app := NewApp(DefaultConfig())
+	var nestedErr error
+	var rendererBeforeNested *Renderer
+	app.OnSurfaceAvailable(func() {
+		rendererBeforeNested = app.renderer
+		nestedErr = NewHostLoop(app).Start()
+	})
+
+	loop := NewHostLoop(app)
+	if err := loop.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer loop.Stop()
+	if !errors.Is(nestedErr, ErrHostLoopStarted) {
+		t.Errorf("Start from OnSurfaceAvailable: got %v, want ErrHostLoopStarted", nestedErr)
+	}
+	if app.renderer != rendererBeforeNested || app.platWindow != window {
+		t.Error("renderer and window after a refused Start from OnSurfaceAvailable: replaced, want the outer Start's")
+	}
+	if !loop.Running() {
+		t.Error("Running after a refused Start from OnSurfaceAvailable: got false, want true")
+	}
+}
+
+func TestRun_StartFromOnUpdateIsRefused(t *testing.T) {
+	window := &liveResizeWindow{mockWindow: mockWindow{width: 800, height: 600}}
+	mockedPlatform(t, window)
+	app := NewApp(DefaultConfig())
+	var nestedErr error
+	var rendererBeforeNested *Renderer
+	app.OnUpdate(func(float64) {
+		rendererBeforeNested = app.renderer
+		nestedErr = NewHostLoop(app).Start()
+		if app.renderer != rendererBeforeNested || app.platWindow != window {
+			t.Error("renderer and window after a refused Start from OnUpdate: replaced, want Run's")
+		}
+		app.Quit()
+	})
+
+	if err := app.Run(); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !errors.Is(nestedErr, ErrHostLoopStarted) {
+		t.Errorf("Start from OnUpdate under Run: got %v, want ErrHostLoopStarted", nestedErr)
+	}
+	if window.resizeHook == nil {
+		t.Error("live-resize hook after Run with a refused Start: none, want Run's")
+	}
+}
+
+func TestHostLoop_StartAgainAfterFailedStart(t *testing.T) {
+	mockedPlatform(t, &mockWindow{width: 800, height: 600})
+	runtime.LockOSThread()
+	t.Cleanup(runtime.UnlockOSThread)
+	workingRenderer := newRendererFn
+	errNoGPU := errors.New("no GPU")
+	newRendererFn = func(platform.PlatformWindow, types.GraphicsAPI, bool, gputypes.PowerPreference, bool, gputypes.Features) (*Renderer, error) {
+		return nil, errNoGPU
+	}
+
+	loop := NewHostLoop(NewApp(DefaultConfig()))
+	if err := loop.Start(); !errors.Is(err, errNoGPU) {
+		t.Fatalf("Start without a renderer: got %v, want %v", err, errNoGPU)
+	}
+	newRendererFn = workingRenderer
+	if err := loop.Start(); err != nil {
+		t.Fatalf("Start after a failed Start: %v", err)
+	}
+	defer loop.Stop()
+	if !loop.Running() {
+		t.Error("Running after a Start that followed a failed one: got false, want true")
+	}
+}
+
+func TestHostLoop_StartAfterStopIsRefused(t *testing.T) {
+	app, loop, _ := startedHostLoop(t, &mockWindow{width: 800, height: 600})
+	loop.Stop()
+
+	if err := loop.Start(); !errors.Is(err, ErrHostLoopStarted) {
+		t.Errorf("Start after Stop: got %v, want ErrHostLoopStarted", err)
+	}
+	if err := NewHostLoop(app).Start(); !errors.Is(err, ErrHostLoopStarted) {
+		t.Errorf("another HostLoop's Start after Stop: got %v, want ErrHostLoopStarted", err)
+	}
+	if err := app.Run(); !errors.Is(err, ErrHostLoopStarted) {
+		t.Errorf("Run after Stop: got %v, want ErrHostLoopStarted", err)
 	}
 }
 
@@ -374,6 +475,29 @@ func TestHostLoop_StartInstallsNoLiveResizeHooks(t *testing.T) {
 	}
 	if second.resizeHook != nil {
 		t.Error("live-resize hook on a window from App.NewWindow: installed, want none, so nothing draws inside PumpEvents")
+	}
+}
+
+func TestHostLoop_WindowFromOnSurfaceAvailableGetsNoLiveResizeHook(t *testing.T) {
+	window := &liveResizeWindow{mockWindow: mockWindow{windowID: 1, width: 800, height: 600}}
+	app, manager := softwareApp(t, window)
+	second := &liveResizeWindow{mockWindow: mockWindow{windowID: 2, width: 640, height: 480}}
+	var newWindowErr error
+	app.OnSurfaceAvailable(func() {
+		manager.win = second
+		_, newWindowErr = app.NewWindow(Config{Title: "second", Width: 640, Height: 480})
+	})
+
+	loop := NewHostLoop(app)
+	if err := loop.Start(); err != nil {
+		t.Fatalf("Start on the software backend: %v", err)
+	}
+	defer loop.Stop()
+	if newWindowErr != nil {
+		t.Fatalf("NewWindow from OnSurfaceAvailable: %v", newWindowErr)
+	}
+	if second.resizeHook != nil {
+		t.Error("live-resize hook on a window App.NewWindow opened from OnSurfaceAvailable: installed, want none, so nothing draws inside PumpEvents")
 	}
 }
 

@@ -48,19 +48,15 @@ func NewHostLoop(app *App) *HostLoop {
 
 // Start creates the window, device and surface, shows the window and marks
 // the app running, then returns without blocking. When the platform or the
-// GPU cannot start, it returns the error and destroys what it had created.
-// While a HostLoop is started, Run and a second Start return
-// ErrHostLoopStarted.
+// GPU cannot start, it returns the error and destroys what it had created,
+// and the app can be started again.
+//
+// Once Start begins, the app is this loop's: Run and any other Start return
+// ErrHostLoopStarted, from the callbacks Start runs, such as
+// OnSurfaceAvailable, and after Stop.
 func (loop *HostLoop) Start() error {
-	if loop.app.hostLoopStarted {
-		return ErrHostLoopStarted
-	}
 	// No modal tick: nothing may call into the frame path from inside PumpEvents.
-	if err := loop.start(&inlineRenderLoop{}, nil); err != nil {
-		return err
-	}
-	loop.app.hostLoopStarted = true
-	return nil
+	return loop.start(loopOwnerHostLoop, &inlineRenderLoop{}, nil)
 }
 
 // PumpEvents clears the previous pump's input edges, then drains every
@@ -214,16 +210,24 @@ func (loop *HostLoop) Stop() {
 	a.shutdown(a.startedWindow)
 }
 
-// start creates the window, device and surface, shows the window unless
-// Config.StartHidden asks otherwise, and marks the app running. GPU work
-// goes through renderLoop: the calling thread for a HostLoop, the render
-// thread for Run. modalFrameCallback runs frames
-// inside a Windows modal move or resize loop; nil runs none. When the
-// platform or the renderer cannot start, it destroys what it had created.
-func (loop *HostLoop) start(renderLoop appRenderLoop, modalFrameCallback func()) error {
+// start makes owner the app's loop, creates the window, device and surface,
+// shows the window unless Config.StartHidden asks otherwise, and marks the
+// app running. It returns ErrHostLoopStarted when a loop already owns the
+// app. The owner is set before anything is created, so a callback the start
+// runs, such as OnSurfaceAvailable, already sees it. GPU work goes through
+// renderLoop: the calling thread for a HostLoop, the render thread for Run.
+// modalFrameCallback runs frames inside a Windows modal move or resize loop;
+// nil runs none. When the platform or the renderer cannot start, it destroys
+// what it had created and gives the app up, so it can be started again.
+func (loop *HostLoop) start(owner loopOwner, renderLoop appRenderLoop, modalFrameCallback func()) error {
 	a := loop.app
+	if a.loopOwner != loopOwnerNone {
+		return ErrHostLoopStarted
+	}
+	a.loopOwner = owner
 	platWindow, err := a.initPlatform()
 	if err != nil {
+		a.loopOwner = loopOwnerNone
 		return err
 	}
 	platWindow.SetModalFrameCallback(modalFrameCallback)
@@ -231,6 +235,7 @@ func (loop *HostLoop) start(renderLoop appRenderLoop, modalFrameCallback func())
 
 	if err := a.initRenderer(platWindow); err != nil {
 		a.destroyRendererAndPlatform(platWindow)
+		a.loopOwner = loopOwnerNone
 		return err
 	}
 
@@ -240,6 +245,16 @@ func (loop *HostLoop) start(renderLoop appRenderLoop, modalFrameCallback func())
 	loop.started = true
 	return nil
 }
+
+// loopOwner is the loop that started an App. It stays set once the start
+// succeeds, after the loop stops too, since an App starts once.
+type loopOwner uint8
+
+const (
+	loopOwnerNone     loopOwner = iota // not started, or every start failed
+	loopOwnerRun                       // App.Run, with its own render thread and loop
+	loopOwnerHostLoop                  // a HostLoop, driven by its caller
+)
 
 // inlineRenderLoop runs render-thread work on the calling thread: the
 // host-owned path has no render thread.

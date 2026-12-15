@@ -435,7 +435,7 @@ func (a *App) NewWindow(config Config) (*Window, error) {
 	// Without it, AppKit stretches the last frame to fill the new window size.
 	// Mirrors the primary window hook Run installs. A HostLoop installs none,
 	// so nothing draws inside its PumpEvents.
-	if lr, ok := platWindow.(platform.LiveResizeRenderer); ok && !a.hostLoopStarted {
+	if lr, ok := platWindow.(platform.LiveResizeRenderer); ok && a.loopOwner != loopOwnerHostLoop {
 		capturedW := w
 		capturedWS := ws
 		lr.SetLiveResizeHook(func() {
