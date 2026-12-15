@@ -110,12 +110,23 @@ func main() {
 	}
 	loop.Stop()
 	if *memoryProfile != "" {
-		file, err := os.Create(*memoryProfile)
-		if err == nil {
-			runtime.GC() // the profile covers allocations up to the last GC
-			_ = pprof.Lookup("allocs").WriteTo(file, 0)
-			file.Close()
+		if err := writeAllocationProfile(*memoryProfile); err != nil {
+			log.Printf("allocation profile: %v", err)
 		}
 	}
 	fmt.Println("stopped cleanly")
+}
+
+// writeAllocationProfile writes the profile of every allocation to path.
+func writeAllocationProfile(path string) error {
+	file, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	runtime.GC() // the profile covers allocations up to the last GC
+	if err := pprof.Lookup("allocs").WriteTo(file, 0); err != nil {
+		_ = file.Close() // the write's error is the one to report
+		return err
+	}
+	return file.Close()
 }
