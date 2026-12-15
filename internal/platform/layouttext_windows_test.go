@@ -3,7 +3,10 @@
 package platform
 
 import (
+	"fmt"
+	"os"
 	"runtime"
+	"slices"
 	"syscall"
 	"testing"
 	"unicode/utf8"
@@ -13,22 +16,92 @@ import (
 	"github.com/gogpu/gpucontext"
 )
 
-// procLoadKeyboardLayoutW loads one of the keyboard layouts Windows ships.
-var procLoadKeyboardLayoutW = user32.NewProc("LoadKeyboardLayoutW")
+var (
+	// procLoadKeyboardLayoutW loads one of the keyboard layouts Windows ships.
+	procLoadKeyboardLayoutW   = user32.NewProc("LoadKeyboardLayoutW")
+	procUnloadKeyboardLayout  = user32.NewProc("UnloadKeyboardLayout")
+	procGetKeyboardLayoutList = user32.NewProc("GetKeyboardLayoutList")
+)
+
+// klfNotTellShell keeps the shell from announcing the test layouts to its
+// hooks; Windows documents it for loading several layouts one after another.
+const klfNotTellShell = 0x80
+
+// LoadKeyboardLayoutW adds a layout to the session-wide loaded-layout list: it
+// outlives the test binary (and shows up in the Windows language switcher)
+// until UnloadKeyboardLayout or logoff. The tests therefore remember every HKL
+// they loaded themselves, and TestMain unloads those after the run.
+var (
+	// testLayoutsBefore is the loaded-layout set seen before the tests loaded
+	// any layout; layouts already there belong to the session and are kept.
+	testLayoutsBefore map[uintptr]bool
+	// testLayoutsToUnload holds the unique HKLs the tests added.
+	testLayoutsToUnload []uintptr
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	for _, hkl := range testLayoutsToUnload {
+		if r, _, err := procUnloadKeyboardLayout.Call(hkl); r == 0 {
+			fmt.Fprintf(os.Stderr, "UnloadKeyboardLayout(%#x) failed: %v\n", hkl, err)
+			if code == 0 {
+				code = 1
+			}
+		}
+	}
+	os.Exit(code)
+}
+
+// loadedKeyboardLayouts returns the HKLs currently loaded in the session.
+func loadedKeyboardLayouts() []uintptr {
+	n, _, _ := procGetKeyboardLayoutList.Call(0, 0)
+	if n == 0 || n > 256 {
+		return nil
+	}
+	list := make([]uintptr, n)
+	got, _, _ := procGetKeyboardLayoutList.Call(n, uintptr(unsafe.Pointer(&list[0])))
+	if got > n {
+		got = n
+	}
+	return list[:got]
+}
 
 // loadTestLayout loads klid (e.g. "00000409", U.S.) and returns its HKL.
-// Tests use the real Windows layout DLLs through LoadKeyboardLayoutW.
+// Tests use the real Windows layout DLLs through LoadKeyboardLayoutW. A layout
+// the tests add to the session is remembered so TestMain unloads it.
 func loadTestLayout(t *testing.T, klid string) uintptr {
 	t.Helper()
+	if testLayoutsBefore == nil {
+		testLayoutsBefore = make(map[uintptr]bool)
+		for _, loaded := range loadedKeyboardLayouts() {
+			testLayoutsBefore[loaded] = true
+		}
+	}
 	p, err := syscall.UTF16PtrFromString(klid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	hkl, _, _ := procLoadKeyboardLayoutW.Call(uintptr(unsafe.Pointer(p)), 0)
+	hkl, _, _ := procLoadKeyboardLayoutW.Call(uintptr(unsafe.Pointer(p)), klfNotTellShell)
 	if hkl == 0 {
 		t.Fatalf("LoadKeyboardLayoutW(%s) failed", klid)
 	}
+	if !testLayoutsBefore[hkl] && !slices.Contains(testLayoutsToUnload, hkl) {
+		testLayoutsToUnload = append(testLayoutsToUnload, hkl)
+	}
 	return hkl
+}
+
+// TestLoadTestLayoutTracksSessionLayout checks that LoadKeyboardLayoutW's HKL
+// is the one GetKeyboardLayoutList reports and that a layout the tests add is
+// queued for TestMain to unload.
+func TestLoadTestLayoutTracksSessionLayout(t *testing.T) {
+	hkl := loadTestLayout(t, "0000040a")
+	if !slices.Contains(loadedKeyboardLayouts(), hkl) {
+		t.Fatalf("loaded layout %#x is missing from GetKeyboardLayoutList", hkl)
+	}
+	if !testLayoutsBefore[hkl] && !slices.Contains(testLayoutsToUnload, hkl) {
+		t.Fatalf("layout %#x added by the tests is not queued for unload", hkl)
+	}
 }
 
 // withLayoutAndState points the LayoutText helpers at layout hkl and a
