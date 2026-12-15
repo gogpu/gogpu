@@ -947,13 +947,7 @@ func (w *darwinWindow) handleEvent(event darwin.ID, eventType darwin.NSEventType
 		w.handleMacKeyDown(event)
 
 	case darwin.NSEventTypeKeyUp:
-		keyCode := darwin.GetKeyCode(event)
-		if w.imeConsumedKeys[keyCode] {
-			delete(w.imeConsumedKeys, keyCode)
-			break
-		}
-		key := macKeyCodeToKey(keyCode)
-		w.dispatchKeyEvent(key, w.modifiers, false, "")
+		w.dispatchKeyUp(darwin.GetKeyCode(event))
 
 	case darwin.NSEventTypeFlagsChanged:
 		// Modifier key state changed
@@ -973,19 +967,37 @@ func (w *darwinWindow) handleMacKeyDown(event darwin.ID) {
 	keyCode := darwin.GetKeyCode(event)
 	enabled := w.imeEnabled()
 	consumed := enabled && w.window != nil && w.handleIMEKeyDown(w.window.ContentView(), event)
+	w.dispatchKeyDown(keyCode, consumed, func() string { return macLayoutText(event) })
+	// The enabled path delivers text through insertText:, not NSEvent.characters.
+	if !enabled {
+		w.dispatchCharFromEvent(event)
+	}
+}
+
+// dispatchKeyDown dispatches a key press once the IME decided whether to
+// consume it. A consumed key is remembered so its release is skipped and no
+// KeyEvent is dispatched; otherwise the event carries the press LayoutText,
+// which is read only for a key the IME did not consume.
+func (w *darwinWindow) dispatchKeyDown(keyCode uint16, consumed bool, layoutText func() string) {
 	if consumed {
 		if w.imeConsumedKeys == nil {
 			w.imeConsumedKeys = make(map[uint16]bool)
 		}
 		w.imeConsumedKeys[keyCode] = true
-	} else {
+		return
+	}
+	delete(w.imeConsumedKeys, keyCode)
+	w.dispatchKeyEvent(macKeyCodeToKey(keyCode), w.modifiers, true, layoutText())
+}
+
+// dispatchKeyUp dispatches a key release unless the IME consumed its press;
+// a release never carries LayoutText.
+func (w *darwinWindow) dispatchKeyUp(keyCode uint16) {
+	if w.imeConsumedKeys[keyCode] {
 		delete(w.imeConsumedKeys, keyCode)
-		w.dispatchKeyEvent(macKeyCodeToKey(keyCode), w.modifiers, true, macLayoutText(event))
+		return
 	}
-	// The enabled path delivers text through insertText:, not NSEvent.characters.
-	if !enabled {
-		w.dispatchCharFromEvent(event)
-	}
+	w.dispatchKeyEvent(macKeyCodeToKey(keyCode), w.modifiers, false, "")
 }
 
 // dispatchPointerEvent pushes a pointer event to the event queue.
