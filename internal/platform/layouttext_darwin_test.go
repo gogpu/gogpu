@@ -43,7 +43,8 @@ func TestMacLayoutTextForUSLayout(t *testing.T) {
 		{"plain", 0, "a"},
 		{"shift", darwin.NSEventModifierFlagShift, "A"},
 		{"caps lock", darwin.NSEventModifierFlagCapsLock, "A"},
-		{"shift+caps lock", darwin.NSEventModifierFlagShift | darwin.NSEventModifierFlagCapsLock, "a"},
+		// macOS keeps the uppercase form when Shift and Caps Lock are both held.
+		{"shift+caps lock", darwin.NSEventModifierFlagShift | darwin.NSEventModifierFlagCapsLock, "A"},
 		{"option ignored", darwin.NSEventModifierFlagOption, "a"},
 		{"option+shift", darwin.NSEventModifierFlagOption | darwin.NSEventModifierFlagShift, "A"},
 		{"command ignored", darwin.NSEventModifierFlagCommand, "a"},
