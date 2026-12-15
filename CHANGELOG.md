@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **macOS: a Command shortcut no longer types its letter while the IME is enabled** (#635, follow-up to #617).
+  The non-composition `insertText:` path queued an `EventChar` for the chord's text whatever the modifiers;
+  `dispatchMacInsertedText` now returns when Command is held, as `dispatchCharacters` does with the IME off.
+  Committed composition text is not filtered.
+
 ## [0.56.3] - 2026-12-15
 
 ### Added

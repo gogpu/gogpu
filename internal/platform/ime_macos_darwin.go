@@ -275,6 +275,11 @@ func (w *darwinWindow) handleMacInsertText(text darwin.ID, _, _ uintptr) bool {
 }
 
 func (w *darwinWindow) dispatchMacInsertedText(value string) {
+	// Command shortcuts are key events. Drop text that arrives while Command
+	// is held, matching dispatchCharacters in the IME-off path.
+	if w.modifiers&gpucontext.ModSuper != 0 {
+		return
+	}
 	if !utf8.ValidString(value) {
 		return
 	}
