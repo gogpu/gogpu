@@ -18,6 +18,7 @@ const (
 	kvkANSII     = 0x22
 	kvkANSIU     = 0x20
 	kvkANSIN     = 0x2D
+	kvkANSIQuote = 0x27
 	kvkANSIComma = 0x2B
 	kvkReturn    = 0x24
 	kvkTab       = 0x30
@@ -26,14 +27,36 @@ const (
 	kvkLeftArrow = 0x7B
 )
 
-// TestMacLayoutTextForUSLayout pins the active-layout translation on the
-// macOS runner's U.S. layout: Shift and Caps Lock apply, Option/Command/
-// Control are ignored (including Option combinations that would be dead keys
-// under Option), layout control text is kept and function-key PUA sentinels
-// are dropped.
+// requireInputSource returns the first installed input source among ids, or
+// fails the test: the fixed-layout assertions require that layout.
+func requireInputSource(t *testing.T, ids ...string) string {
+	t.Helper()
+	for _, id := range ids {
+		if _, _, ok := darwin.LayoutTextForInputSourceID(id, kvkANSIA, 0); ok {
+			return id
+		}
+	}
+	t.Fatalf("no installed keyboard layout among %v", ids)
+	return ""
+}
+
+// TestMacLayoutTextForUSLayout pins the layout translation on a fixed
+// installed U.S. layout, independent of the user's active input source:
+// Shift and Caps Lock apply, Option/Command/Control are ignored (including
+// Option combinations that would be dead keys under Option), layout control
+// text is kept and function-key PUA sentinels are dropped.
 func TestMacLayoutTextForUSLayout(t *testing.T) {
-	if base := darwin.LayoutTextForKey(kvkANSIA, 0); base != "a" {
-		t.Fatalf("active layout translates key 0 to %q, want U.S. \"a\"", base)
+	layoutID := requireInputSource(t, "com.apple.keylayout.US", "com.apple.keylayout.ABC")
+	layoutText := func(keyCode uint16, flags darwin.NSEventModifierFlags) string {
+		t.Helper()
+		text, _, ok := darwin.LayoutTextForInputSourceID(layoutID, keyCode, flags)
+		if !ok {
+			t.Fatalf("layout %s has no layout data for key %#x", layoutID, keyCode)
+		}
+		return text
+	}
+	if base := layoutText(kvkANSIA, 0); base != "a" {
+		t.Fatalf("%s translates key 0 to %q, want U.S. \"a\"", layoutID, base)
 	}
 	for _, tc := range []struct {
 		name  string
@@ -51,8 +74,8 @@ func TestMacLayoutTextForUSLayout(t *testing.T) {
 		{"control ignored", darwin.NSEventModifierFlagControl, "a"},
 		{"option+command+control ignored", darwin.NSEventModifierFlagOption | darwin.NSEventModifierFlagCommand | darwin.NSEventModifierFlagControl, "a"},
 	} {
-		if got := darwin.LayoutTextForKey(kvkANSIA, tc.flags); got != tc.want {
-			t.Errorf("%s: LayoutTextForKey(A) = %q, want %q", tc.name, got, tc.want)
+		if got := layoutText(kvkANSIA, tc.flags); got != tc.want {
+			t.Errorf("%s: LayoutText(A) = %q, want %q", tc.name, got, tc.want)
 		}
 	}
 
@@ -72,9 +95,21 @@ func TestMacLayoutTextForUSLayout(t *testing.T) {
 		{"Option+I is i", kvkANSII, darwin.NSEventModifierFlagOption, "i"},
 		{"Option+N is n", kvkANSIN, darwin.NSEventModifierFlagOption, "n"},
 	} {
-		if got := darwin.LayoutTextForKey(tc.keyCode, tc.flags); got != tc.want {
-			t.Errorf("%s: LayoutTextForKey(%#x) = %q, want %q", tc.name, tc.keyCode, got, tc.want)
+		if got := layoutText(tc.keyCode, tc.flags); got != tc.want {
+			t.Errorf("%s: LayoutText(%#x) = %q, want %q", tc.name, tc.keyCode, got, tc.want)
 		}
+	}
+}
+
+// TestMacLayoutTextActiveSourceSmoke checks the active input source path on
+// keys every layout maps the same way; the expected-value matrix above uses a
+// fixed U.S. source so a non-U.S. active layout cannot fail it.
+func TestMacLayoutTextActiveSourceSmoke(t *testing.T) {
+	if got := darwin.LayoutTextForKey(kvkReturn, 0); got != "\r" {
+		t.Errorf("active layout Return = %q, want \"\\r\"", got)
+	}
+	if got := darwin.LayoutTextForKey(kvkF1, 0); got != "" {
+		t.Errorf("active layout F1 = %q, want empty", got)
 	}
 }
 
@@ -113,34 +148,31 @@ func TestMacLayoutTextSpanishOptionPair(t *testing.T) {
 }
 
 // TestMacLayoutTextSpanishDeadKey pins dead-key behavior on the real Spanish
-// layout: a dead key reports dead and at most one spacing code point; querying
-// it arms nothing (the same key answers the same text again and E stays a
-// plain "e" rather than a composition).
+// layout: the dead acute key (kVK_ANSI_Quote on Spanish-ISO) reports dead with
+// the spacing acute as its text; querying it arms nothing (the same key
+// answers the same text again and E stays a plain "e" rather than a
+// composition).
 func TestMacLayoutTextSpanishDeadKey(t *testing.T) {
-	found := false
-	for keyCode := uint16(0); keyCode < 0x80 && !found; keyCode++ {
-		text, dead, ok := darwin.LayoutTextForLanguage("es", keyCode, 0)
-		if !ok {
-			t.Fatal("no Spanish keyboard layout available")
-		}
-		if !dead {
-			continue
-		}
-		found = true
-		if n := utf8.RuneCountInString(text); n > 1 {
-			t.Errorf("dead key %#x answers %q (%d code points), want at most one spacing code point", keyCode, text, n)
-		}
-		again, deadAgain, ok := darwin.LayoutTextForLanguage("es", keyCode, 0)
-		if !ok || !deadAgain || again != text {
-			t.Errorf("dead key %#x second query = %q dead=%v ok=%v, want %q dead=true", keyCode, again, deadAgain, ok, text)
-		}
-		e, deadE, ok := darwin.LayoutTextForLanguage("es", kvkANSIE, 0)
-		if !ok || deadE || e != "e" {
-			t.Errorf("after dead key %#x, E = %q dead=%v ok=%v; want plain \"e\" (no armed dead key)", keyCode, e, deadE, ok)
-		}
+	text, dead, ok := darwin.LayoutTextForLanguage("es", kvkANSIQuote, 0)
+	if !ok {
+		t.Fatal("no Spanish keyboard layout available")
 	}
-	if !found {
-		t.Error("Spanish layout has no dead key in key codes 0..0x7F")
+	if !dead {
+		t.Fatalf("Spanish-ISO key %#x is not a dead key", kvkANSIQuote)
+	}
+	if text != "´" {
+		t.Errorf("Spanish-ISO dead acute spacing text = %q, want \"´\" (U+00B4)", text)
+	}
+	if n := utf8.RuneCountInString(text); n != 1 {
+		t.Errorf("dead key %#x answers %q (%d code points), want one spacing code point", kvkANSIQuote, text, n)
+	}
+	again, deadAgain, ok := darwin.LayoutTextForLanguage("es", kvkANSIQuote, 0)
+	if !ok || !deadAgain || again != text {
+		t.Errorf("dead key %#x second query = %q dead=%v ok=%v, want %q dead=true", kvkANSIQuote, again, deadAgain, ok, text)
+	}
+	e, deadE, ok := darwin.LayoutTextForLanguage("es", kvkANSIE, 0)
+	if !ok || deadE || e != "e" {
+		t.Errorf("after dead key %#x, E = %q dead=%v ok=%v; want plain \"e\" (no armed dead key)", kvkANSIQuote, e, deadE, ok)
 	}
 }
 

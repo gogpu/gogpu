@@ -674,7 +674,7 @@ func TestHostLoop_PumpEventsDispatches(t *testing.T) {
 func TestHostLoop_PumpEventsKeepsNoEventPastItsPump(t *testing.T) {
 	app, loop, _ := startedHostLoop(t, &mockWindow{width: 800, height: 600},
 		platform.Event{Type: platform.EventDragDrop, DragPaths: []string{"dropped.png"}},
-		platform.Event{Type: platform.EventIMECompositionEnd, IME: &platform.IMEEvent{Committed: "日本"}},
+		platform.Event{Type: platform.EventIMECompositionEnd, Payload: &platform.EventPayload{IME: &platform.IMEEvent{Committed: "日本"}}},
 		platform.Event{Type: platform.EventResize, WindowID: 9, Width: 320, Height: 240},
 	)
 	defer loop.Stop()
@@ -682,8 +682,8 @@ func TestHostLoop_PumpEventsKeepsNoEventPastItsPump(t *testing.T) {
 	loop.PumpEvents() // the events with payloads
 	loop.PumpEvents() // idle
 	for i, event := range app.pumpedEvents[:cap(app.pumpedEvents)] {
-		if event.DragPaths != nil || event.IME != nil || event.Type != platform.EventNone {
-			t.Errorf("pumped-event buffer [%d] after an idle pump: type %v, drag paths %v, IME %v; want a zero event", i, event.Type, event.DragPaths, event.IME)
+		if event.DragPaths != nil || event.Payload != nil || event.Type != platform.EventNone {
+			t.Errorf("pumped-event buffer [%d] after an idle pump: type %v, drag paths %v, payload %v; want a zero event", i, event.Type, event.DragPaths, event.Payload)
 		}
 	}
 	for i, event := range app.secondaryResizes[:cap(app.secondaryResizes)] {
