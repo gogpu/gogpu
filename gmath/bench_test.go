@@ -6,124 +6,135 @@ import (
 	"testing"
 )
 
+// opaque returns two copies of v behind a pointer the compiler cannot see
+// through. Benchmarks index it with i&1 so their inputs are loaded every
+// iteration: with plain locals the compiler proved them loop-invariant and
+// hoisted the work out of the loop, and most benchmarks reported 0.4 ns,
+// the cost of the empty loop.
+//
+//go:noinline
+func opaque[T any](v T) *[2]T {
+	return &[2]T{v, v}
+}
+
 // ---------------------------------------------------------------------------
 // Vec2 benchmarks
 // ---------------------------------------------------------------------------
 
 func BenchmarkVec2Add(b *testing.B) {
 	b.ReportAllocs()
-	v1 := NewVec2(1.5, 2.5)
-	v2 := NewVec2(3.5, 4.5)
+	v1 := opaque(NewVec2(1.5, 2.5))
+	v2 := opaque(NewVec2(3.5, 4.5))
 	var result Vec2
-	for b.Loop() {
-		result = v1.Add(v2)
+	for i := 0; b.Loop(); i++ {
+		result = v1[i&1].Add(v2[i&1])
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkVec2Sub(b *testing.B) {
 	b.ReportAllocs()
-	v1 := NewVec2(5.5, 7.5)
-	v2 := NewVec2(2.5, 3.5)
+	v1 := opaque(NewVec2(5.5, 7.5))
+	v2 := opaque(NewVec2(2.5, 3.5))
 	var result Vec2
-	for b.Loop() {
-		result = v1.Sub(v2)
+	for i := 0; b.Loop(); i++ {
+		result = v1[i&1].Sub(v2[i&1])
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkVec2Mul(b *testing.B) {
 	b.ReportAllocs()
-	v := NewVec2(3.0, 4.0)
+	v := opaque(NewVec2(3.0, 4.0))
 	var result Vec2
-	for b.Loop() {
-		result = v.Mul(2.5)
+	for i := 0; b.Loop(); i++ {
+		result = v[i&1].Mul(2.5)
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkVec2Dot(b *testing.B) {
 	b.ReportAllocs()
-	v1 := NewVec2(1.5, 2.5)
-	v2 := NewVec2(3.5, 4.5)
+	v1 := opaque(NewVec2(1.5, 2.5))
+	v2 := opaque(NewVec2(3.5, 4.5))
 	var result float32
-	for b.Loop() {
-		result = v1.Dot(v2)
+	for i := 0; b.Loop(); i++ {
+		result = v1[i&1].Dot(v2[i&1])
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkVec2Length(b *testing.B) {
 	b.ReportAllocs()
-	v := NewVec2(3.0, 4.0)
+	v := opaque(NewVec2(3.0, 4.0))
 	var result float32
-	for b.Loop() {
-		result = v.Length()
+	for i := 0; b.Loop(); i++ {
+		result = v[i&1].Length()
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkVec2LengthSquared(b *testing.B) {
 	b.ReportAllocs()
-	v := NewVec2(3.0, 4.0)
+	v := opaque(NewVec2(3.0, 4.0))
 	var result float32
-	for b.Loop() {
-		result = v.LengthSquared()
+	for i := 0; b.Loop(); i++ {
+		result = v[i&1].LengthSquared()
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkVec2Normalize(b *testing.B) {
 	b.ReportAllocs()
-	v := NewVec2(3.0, 4.0)
+	v := opaque(NewVec2(3.0, 4.0))
 	var result Vec2
-	for b.Loop() {
-		result = v.Normalize()
+	for i := 0; b.Loop(); i++ {
+		result = v[i&1].Normalize()
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkVec2Lerp(b *testing.B) {
 	b.ReportAllocs()
-	v1 := NewVec2(0, 0)
-	v2 := NewVec2(10, 20)
+	v1 := opaque(NewVec2(0, 0))
+	v2 := opaque(NewVec2(10, 20))
 	var result Vec2
-	for b.Loop() {
-		result = v1.Lerp(v2, 0.5)
+	for i := 0; b.Loop(); i++ {
+		result = v1[i&1].Lerp(v2[i&1], 0.5)
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkVec2Distance(b *testing.B) {
 	b.ReportAllocs()
-	v1 := NewVec2(0, 0)
-	v2 := NewVec2(3, 4)
+	v1 := opaque(NewVec2(0, 0))
+	v2 := opaque(NewVec2(3, 4))
 	var result float32
-	for b.Loop() {
-		result = v1.Distance(v2)
+	for i := 0; b.Loop(); i++ {
+		result = v1[i&1].Distance(v2[i&1])
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkVec2Rotate(b *testing.B) {
 	b.ReportAllocs()
-	v := NewVec2(1, 0)
-	angle := float32(math.Pi / 4)
+	v := opaque(NewVec2(1, 0))
+	angle := opaque(float32(math.Pi / 4))
 	var result Vec2
-	for b.Loop() {
-		result = v.Rotate(angle)
+	for i := 0; b.Loop(); i++ {
+		result = v[i&1].Rotate(angle[i&1])
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkVec2Clamp(b *testing.B) {
 	b.ReportAllocs()
-	v := NewVec2(5, -2)
-	minV := NewVec2(0, 0)
-	maxV := NewVec2(3, 3)
+	v := opaque(NewVec2(5, -2))
+	minV := opaque(NewVec2(0, 0))
+	maxV := opaque(NewVec2(3, 3))
 	var result Vec2
-	for b.Loop() {
-		result = v.Clamp(minV, maxV)
+	for i := 0; b.Loop(); i++ {
+		result = v[i&1].Clamp(minV[i&1], maxV[i&1])
 	}
 	runtime.KeepAlive(result)
 }
@@ -134,96 +145,96 @@ func BenchmarkVec2Clamp(b *testing.B) {
 
 func BenchmarkVec3Add(b *testing.B) {
 	b.ReportAllocs()
-	v1 := NewVec3(1.5, 2.5, 3.5)
-	v2 := NewVec3(4.5, 5.5, 6.5)
+	v1 := opaque(NewVec3(1.5, 2.5, 3.5))
+	v2 := opaque(NewVec3(4.5, 5.5, 6.5))
 	var result Vec3
-	for b.Loop() {
-		result = v1.Add(v2)
+	for i := 0; b.Loop(); i++ {
+		result = v1[i&1].Add(v2[i&1])
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkVec3Sub(b *testing.B) {
 	b.ReportAllocs()
-	v1 := NewVec3(5.5, 7.5, 9.5)
-	v2 := NewVec3(2.5, 3.5, 4.5)
+	v1 := opaque(NewVec3(5.5, 7.5, 9.5))
+	v2 := opaque(NewVec3(2.5, 3.5, 4.5))
 	var result Vec3
-	for b.Loop() {
-		result = v1.Sub(v2)
+	for i := 0; b.Loop(); i++ {
+		result = v1[i&1].Sub(v2[i&1])
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkVec3Mul(b *testing.B) {
 	b.ReportAllocs()
-	v := NewVec3(3.0, 4.0, 5.0)
+	v := opaque(NewVec3(3.0, 4.0, 5.0))
 	var result Vec3
-	for b.Loop() {
-		result = v.Mul(2.5)
+	for i := 0; b.Loop(); i++ {
+		result = v[i&1].Mul(2.5)
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkVec3Cross(b *testing.B) {
 	b.ReportAllocs()
-	v1 := NewVec3(1, 0, 0)
-	v2 := NewVec3(0, 1, 0)
+	v1 := opaque(NewVec3(1, 0, 0))
+	v2 := opaque(NewVec3(0, 1, 0))
 	var result Vec3
-	for b.Loop() {
-		result = v1.Cross(v2)
+	for i := 0; b.Loop(); i++ {
+		result = v1[i&1].Cross(v2[i&1])
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkVec3Dot(b *testing.B) {
 	b.ReportAllocs()
-	v1 := NewVec3(1.5, 2.5, 3.5)
-	v2 := NewVec3(4.5, 5.5, 6.5)
+	v1 := opaque(NewVec3(1.5, 2.5, 3.5))
+	v2 := opaque(NewVec3(4.5, 5.5, 6.5))
 	var result float32
-	for b.Loop() {
-		result = v1.Dot(v2)
+	for i := 0; b.Loop(); i++ {
+		result = v1[i&1].Dot(v2[i&1])
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkVec3Length(b *testing.B) {
 	b.ReportAllocs()
-	v := NewVec3(3.0, 4.0, 5.0)
+	v := opaque(NewVec3(3.0, 4.0, 5.0))
 	var result float32
-	for b.Loop() {
-		result = v.Length()
+	for i := 0; b.Loop(); i++ {
+		result = v[i&1].Length()
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkVec3Normalize(b *testing.B) {
 	b.ReportAllocs()
-	v := NewVec3(3.0, 4.0, 5.0)
+	v := opaque(NewVec3(3.0, 4.0, 5.0))
 	var result Vec3
-	for b.Loop() {
-		result = v.Normalize()
+	for i := 0; b.Loop(); i++ {
+		result = v[i&1].Normalize()
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkVec3Lerp(b *testing.B) {
 	b.ReportAllocs()
-	v1 := NewVec3(0, 0, 0)
-	v2 := NewVec3(10, 20, 30)
+	v1 := opaque(NewVec3(0, 0, 0))
+	v2 := opaque(NewVec3(10, 20, 30))
 	var result Vec3
-	for b.Loop() {
-		result = v1.Lerp(v2, 0.5)
+	for i := 0; b.Loop(); i++ {
+		result = v1[i&1].Lerp(v2[i&1], 0.5)
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkVec3Reflect(b *testing.B) {
 	b.ReportAllocs()
-	v := NewVec3(1, -1, 0).Normalize()
-	n := NewVec3(0, 1, 0)
+	v := opaque(NewVec3(1, -1, 0).Normalize())
+	n := opaque(NewVec3(0, 1, 0))
 	var result Vec3
-	for b.Loop() {
-		result = v.Reflect(n)
+	for i := 0; b.Loop(); i++ {
+		result = v[i&1].Reflect(n[i&1])
 	}
 	runtime.KeepAlive(result)
 }
@@ -234,74 +245,74 @@ func BenchmarkVec3Reflect(b *testing.B) {
 
 func BenchmarkVec4Add(b *testing.B) {
 	b.ReportAllocs()
-	v1 := NewVec4(1.5, 2.5, 3.5, 4.5)
-	v2 := NewVec4(5.5, 6.5, 7.5, 8.5)
+	v1 := opaque(NewVec4(1.5, 2.5, 3.5, 4.5))
+	v2 := opaque(NewVec4(5.5, 6.5, 7.5, 8.5))
 	var result Vec4
-	for b.Loop() {
-		result = v1.Add(v2)
+	for i := 0; b.Loop(); i++ {
+		result = v1[i&1].Add(v2[i&1])
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkVec4Sub(b *testing.B) {
 	b.ReportAllocs()
-	v1 := NewVec4(5.5, 6.5, 7.5, 8.5)
-	v2 := NewVec4(1.5, 2.5, 3.5, 4.5)
+	v1 := opaque(NewVec4(5.5, 6.5, 7.5, 8.5))
+	v2 := opaque(NewVec4(1.5, 2.5, 3.5, 4.5))
 	var result Vec4
-	for b.Loop() {
-		result = v1.Sub(v2)
+	for i := 0; b.Loop(); i++ {
+		result = v1[i&1].Sub(v2[i&1])
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkVec4Mul(b *testing.B) {
 	b.ReportAllocs()
-	v := NewVec4(3.0, 4.0, 5.0, 1.0)
+	v := opaque(NewVec4(3.0, 4.0, 5.0, 1.0))
 	var result Vec4
-	for b.Loop() {
-		result = v.Mul(2.5)
+	for i := 0; b.Loop(); i++ {
+		result = v[i&1].Mul(2.5)
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkVec4Dot(b *testing.B) {
 	b.ReportAllocs()
-	v1 := NewVec4(1.5, 2.5, 3.5, 4.5)
-	v2 := NewVec4(5.5, 6.5, 7.5, 8.5)
+	v1 := opaque(NewVec4(1.5, 2.5, 3.5, 4.5))
+	v2 := opaque(NewVec4(5.5, 6.5, 7.5, 8.5))
 	var result float32
-	for b.Loop() {
-		result = v1.Dot(v2)
+	for i := 0; b.Loop(); i++ {
+		result = v1[i&1].Dot(v2[i&1])
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkVec4Length(b *testing.B) {
 	b.ReportAllocs()
-	v := NewVec4(1.0, 2.0, 3.0, 4.0)
+	v := opaque(NewVec4(1.0, 2.0, 3.0, 4.0))
 	var result float32
-	for b.Loop() {
-		result = v.Length()
+	for i := 0; b.Loop(); i++ {
+		result = v[i&1].Length()
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkVec4Normalize(b *testing.B) {
 	b.ReportAllocs()
-	v := NewVec4(1.0, 2.0, 3.0, 4.0)
+	v := opaque(NewVec4(1.0, 2.0, 3.0, 4.0))
 	var result Vec4
-	for b.Loop() {
-		result = v.Normalize()
+	for i := 0; b.Loop(); i++ {
+		result = v[i&1].Normalize()
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkVec4Lerp(b *testing.B) {
 	b.ReportAllocs()
-	v1 := NewVec4(0, 0, 0, 0)
-	v2 := NewVec4(10, 20, 30, 40)
+	v1 := opaque(NewVec4(0, 0, 0, 0))
+	v2 := opaque(NewVec4(10, 20, 30, 40))
 	var result Vec4
-	for b.Loop() {
-		result = v1.Lerp(v2, 0.5)
+	for i := 0; b.Loop(); i++ {
+		result = v1[i&1].Lerp(v2[i&1], 0.5)
 	}
 	runtime.KeepAlive(result)
 }
@@ -322,11 +333,11 @@ func BenchmarkMat4Identity(b *testing.B) {
 func BenchmarkMat4Mul(b *testing.B) {
 	b.ReportAllocs()
 	// Realistic scenario: model * view matrix multiplication
-	m1 := Translation(1, 2, 3)
-	m2 := RotationZ(0.5)
+	m1 := opaque(Translation(1, 2, 3))
+	m2 := opaque(RotationZ(0.5))
 	var result Mat4
-	for b.Loop() {
-		result = m1.Mul(m2)
+	for i := 0; b.Loop(); i++ {
+		result = m1[i&1].Mul(m2[i&1])
 	}
 	runtime.KeepAlive(result)
 }
@@ -334,12 +345,12 @@ func BenchmarkMat4Mul(b *testing.B) {
 func BenchmarkMat4MulChain(b *testing.B) {
 	// Simulates typical MVP chain: projection * view * model
 	b.ReportAllocs()
-	model := Translation(1, 2, 3)
-	view := LookAt(NewVec3(0, 0, 5), Zero3(), UnitY())
-	proj := Perspective(float32(math.Pi/4), 16.0/9.0, 0.1, 100)
+	model := opaque(Translation(1, 2, 3))
+	view := opaque(LookAt(NewVec3(0, 0, 5), Zero3(), UnitY()))
+	proj := opaque(Perspective(float32(math.Pi/4), 16.0/9.0, 0.1, 100))
 	var result Mat4
-	for b.Loop() {
-		result = proj.Mul(view.Mul(model))
+	for i := 0; b.Loop(); i++ {
+		result = proj[i&1].Mul(view[i&1].Mul(model[i&1]))
 	}
 	runtime.KeepAlive(result)
 }
@@ -347,44 +358,44 @@ func BenchmarkMat4MulChain(b *testing.B) {
 func BenchmarkMat4MulVec4(b *testing.B) {
 	// Per-vertex transform: the hottest inner loop in GPU frameworks
 	b.ReportAllocs()
-	mvp := Perspective(float32(math.Pi/4), 16.0/9.0, 0.1, 100).
+	mvp := opaque(Perspective(float32(math.Pi/4), 16.0/9.0, 0.1, 100).
 		Mul(LookAt(NewVec3(0, 0, 5), Zero3(), UnitY())).
-		Mul(Translation(1, 2, 3))
-	v := NewVec4(1.0, 2.0, 3.0, 1.0)
+		Mul(Translation(1, 2, 3)))
+	v := opaque(NewVec4(1.0, 2.0, 3.0, 1.0))
 	var result Vec4
-	for b.Loop() {
-		result = mvp.MulVec4(v)
+	for i := 0; b.Loop(); i++ {
+		result = mvp[i&1].MulVec4(v[i&1])
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkMat4MulVec3(b *testing.B) {
 	b.ReportAllocs()
-	m := Translation(10, 20, 30)
-	v := NewVec3(1, 2, 3)
+	m := opaque(Translation(10, 20, 30))
+	v := opaque(NewVec3(1, 2, 3))
 	var result Vec3
-	for b.Loop() {
-		result = m.MulVec3(v)
+	for i := 0; b.Loop(); i++ {
+		result = m[i&1].MulVec3(v[i&1])
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkMat4Transpose(b *testing.B) {
 	b.ReportAllocs()
-	m := Translation(1, 2, 3)
+	m := opaque(Translation(1, 2, 3))
 	var result Mat4
-	for b.Loop() {
-		result = m.Transpose()
+	for i := 0; b.Loop(); i++ {
+		result = m[i&1].Transpose()
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkMat4Determinant(b *testing.B) {
 	b.ReportAllocs()
-	m := LookAt(NewVec3(0, 0, 5), Zero3(), UnitY())
+	m := opaque(LookAt(NewVec3(0, 0, 5), Zero3(), UnitY()))
 	var result float32
-	for b.Loop() {
-		result = m.Determinant()
+	for i := 0; b.Loop(); i++ {
+		result = m[i&1].Determinant()
 	}
 	runtime.KeepAlive(result)
 }
@@ -409,12 +420,12 @@ func BenchmarkMat4Orthographic(b *testing.B) {
 
 func BenchmarkMat4LookAt(b *testing.B) {
 	b.ReportAllocs()
-	eye := NewVec3(0, 0, 5)
-	target := Zero3()
-	up := UnitY()
+	eye := opaque(NewVec3(0, 0, 5))
+	target := opaque(Zero3())
+	up := opaque(UnitY())
 	var result Mat4
-	for b.Loop() {
-		result = LookAt(eye, target, up)
+	for i := 0; b.Loop(); i++ {
+		result = LookAt(eye[i&1], target[i&1], up[i&1])
 	}
 	runtime.KeepAlive(result)
 }
@@ -466,10 +477,10 @@ func BenchmarkMat4RotationZ(b *testing.B) {
 
 func BenchmarkMat4RotationAxis(b *testing.B) {
 	b.ReportAllocs()
-	axis := NewVec3(1, 1, 0)
+	axis := opaque(NewVec3(1, 1, 0))
 	var result Mat4
-	for b.Loop() {
-		result = RotationAxis(axis, 0.5)
+	for i := 0; b.Loop(); i++ {
+		result = RotationAxis(axis[i&1], 0.5)
 	}
 	runtime.KeepAlive(result)
 }
@@ -509,41 +520,41 @@ func BenchmarkColorHex(b *testing.B) {
 
 func BenchmarkColorLerp(b *testing.B) {
 	b.ReportAllocs()
-	c1 := Black
-	c2 := White
+	c1 := opaque(Black)
+	c2 := opaque(White)
 	var result Color
-	for b.Loop() {
-		result = c1.Lerp(c2, 0.5)
+	for i := 0; b.Loop(); i++ {
+		result = c1[i&1].Lerp(c2[i&1], 0.5)
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkColorPremultiply(b *testing.B) {
 	b.ReportAllocs()
-	c := NewColor(1, 0.5, 0.25, 0.5)
+	c := opaque(NewColor(1, 0.5, 0.25, 0.5))
 	var result Color
-	for b.Loop() {
-		result = c.Premultiply()
+	for i := 0; b.Loop(); i++ {
+		result = c[i&1].Premultiply()
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkColorToVec4(b *testing.B) {
 	b.ReportAllocs()
-	c := NewColor(0.1, 0.2, 0.3, 0.4)
+	c := opaque(NewColor(0.1, 0.2, 0.3, 0.4))
 	var result Vec4
-	for b.Loop() {
-		result = c.ToVec4()
+	for i := 0; b.Loop(); i++ {
+		result = c[i&1].ToVec4()
 	}
 	runtime.KeepAlive(result)
 }
 
 func BenchmarkColorWithAlpha(b *testing.B) {
 	b.ReportAllocs()
-	c := Red
+	c := opaque(Red)
 	var result Color
-	for b.Loop() {
-		result = c.WithAlpha(0.5)
+	for i := 0; b.Loop(); i++ {
+		result = c[i&1].WithAlpha(0.5)
 	}
 	runtime.KeepAlive(result)
 }
