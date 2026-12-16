@@ -41,6 +41,14 @@ type Window struct {
 	delegate    ID
 	onClose     func() bool
 
+	// fullScreenPending says a full screen state was asked for while the
+	// window was not on screen, where AppKit ignores toggleFullScreen:, and
+	// fullScreenWanted is that state. Set from WindowConfig.Fullscreen and by
+	// SetFullScreen on a hidden window; the next Show applies and clears the
+	// request. Read/written under mu.
+	fullScreenPending bool
+	fullScreenWanted  bool
+
 	// screenChangedCh receives a signal when the window moves to a display
 	// with a different backing scale factor (windowDidChangeScreen: delegate).
 	// Capacity 1: rapid transitions are coalesced; consumer need not be realtime.
@@ -79,9 +87,11 @@ func NewWindow(config WindowConfig) (*Window, error) {
 	initClasses()
 
 	w := &Window{
-		width:           config.Width,
-		height:          config.Height,
-		screenChangedCh: make(chan struct{}, 1),
+		width:             config.Width,
+		height:            config.Height,
+		fullScreenPending: config.Fullscreen,
+		fullScreenWanted:  config.Fullscreen,
+		screenChangedCh:   make(chan struct{}, 1),
 	}
 
 	// Calculate style mask
@@ -198,17 +208,30 @@ func NewWindow(config WindowConfig) (*Window, error) {
 }
 
 // Show makes the window visible and brings it to front.
+//
+// A full screen state asked for while the window was hidden, by
+// WindowConfig.Fullscreen or by SetFullScreen, is applied here: AppKit
+// ignores toggleFullScreen: for a window that is not on screen. The request
+// is spent by the first Show that follows it, so a later Hide and Show keeps
+// whatever state the window is in.
 func (w *Window) Show() {
 	w.mu.Lock()
-	defer w.mu.Unlock()
-
 	if w.nsWindow.IsNil() {
+		w.mu.Unlock()
 		return
 	}
 
 	// Make key and order front (nil sender)
 	w.nsWindow.SendPtr(selectors.makeKeyAndOrderFront, 0)
 	w.visible = true
+	pending, wanted := w.fullScreenPending, w.fullScreenWanted
+	w.fullScreenPending = false
+	w.mu.Unlock()
+
+	// mu is released first, as ToggleFullScreen requires.
+	if pending && wanted != w.IsFullScreen() {
+		w.ToggleFullScreen()
+	}
 }
 
 // Hide hides the window.
@@ -917,6 +940,29 @@ func (w *Window) ToggleFullScreen() {
 	}
 
 	nsWindow.SendPtr(selectors.toggleFullScreen, 0)
+}
+
+// SetFullScreen enters or leaves native macOS fullscreen mode. A window on
+// screen is toggled unless it is already in the requested state.
+//
+// For a window that is not on screen the request is kept, replacing any
+// earlier one, and the next Show applies it: AppKit ignores
+// toggleFullScreen: for a hidden window. So a start-up request can be made,
+// or withdrawn, before the window is first shown. IsFullScreen reports the
+// window's real state, not a request that is waiting.
+func (w *Window) SetFullScreen(fullscreen bool) {
+	w.mu.Lock()
+	if !w.visible {
+		w.fullScreenPending = true
+		w.fullScreenWanted = fullscreen
+		w.mu.Unlock()
+		return
+	}
+	w.mu.Unlock()
+
+	if fullscreen != w.IsFullScreen() {
+		w.ToggleFullScreen()
+	}
 }
 
 // IsFullScreen returns true if the window is in native macOS fullscreen mode.

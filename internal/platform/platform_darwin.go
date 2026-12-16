@@ -609,14 +609,12 @@ func (dw *darwinPlatformWindow) SetOnClose(fn func() bool) {
 
 // SetFullscreen enters or exits native macOS fullscreen mode.
 // Uses NSWindow toggleFullScreen: which provides the standard animation.
+// A request made while the window is hidden is applied when it is shown.
 func (dw *darwinPlatformWindow) SetFullscreen(fullscreen bool) {
 	if dw.window == nil {
 		return
 	}
-	// Only toggle if current state differs from desired state.
-	if fullscreen != dw.window.IsFullScreen() {
-		dw.window.ToggleFullScreen()
-	}
+	dw.window.SetFullScreen(fullscreen)
 }
 
 // IsFullscreen returns true if the window is in native macOS fullscreen mode.
