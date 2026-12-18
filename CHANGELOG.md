@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **macOS: startup fullscreen is applied when the window is first shown** (#642, by @janearc). AppKit ignores
+  `toggleFullScreen:` for a window that is not on screen yet, so `Config.Fullscreen` was silently dropped on
+  macOS and `SetFullscreen` called while hidden was lost. The darwin window keeps a pending fullscreen state
+  from `WindowConfig.Fullscreen` at creation or from `SetFullscreen` while hidden, and `Show()` applies it once
+  the window is on screen; later Hide/Show cycles keep the state the user toggled to. Part (a) of #514; the
+  borderless option and `SetFullscreen` from `OnDraw` stay open.
+
 ## [0.56.4] - 2026-12-16
 
 ### Changed
