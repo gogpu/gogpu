@@ -297,7 +297,8 @@ func (c Config) WithContinuousRender(continuous bool) Config {
 
 // WithFullscreen starts the window in fullscreen mode.
 // On Windows: borderless fullscreen (Chromium/GLFW pattern).
-// On macOS: native fullscreen with animation.
+// On macOS: native fullscreen with animation, entered when the window is
+// first shown.
 // On X11: _NET_WM_STATE_FULLSCREEN via EWMH.
 // On Wayland: xdg_toplevel.set_fullscreen.
 // Use App.SetFullscreen(false) or App.ToggleFullscreen() to exit at runtime.
