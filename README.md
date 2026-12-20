@@ -277,6 +277,9 @@ fw, fh := app.PhysicalSize()    // physical pixels (framebuffer)
 scale := app.ScaleFactor()      // 1.0 = standard, 2.0 = Retina/HiDPI
 app.RequestSize(1024, 768)      // resize at runtime (all platforms, DPI-aware)
 
+// Monitor the window is on, in device pixels (ok=false on Wayland)
+mw, mh, ok := app.MonitorSize()
+
 // Clipboard
 text, _ := app.ClipboardRead()
 app.ClipboardWrite("copied text")

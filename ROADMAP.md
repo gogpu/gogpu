@@ -25,10 +25,11 @@ Our goal is to become the **reference graphics ecosystem** for Go — comparable
 
 ---
 
-## Current State: v0.56.5
+## Current State: v0.56.6
 
 ✅ **Production-ready** with full feature set:
-- **Go 1.27 floor + wgpu v0.35.14** — `go.mod` at `go 1.27.0` (Go 1.25 is out of support); deps wgpu v0.35.14 (naga v0.22.11, webgpu v0.6.3), gpucontext v0.32.3, gputypes v0.9.3, goffi v0.6.10, golang.org/x/sys v0.51.0; CI runs the newest Go (`stable`), the `go.mod` minimum, and the README parity check
+- **Go 1.27 floor + wgpu v0.35.15** — `go.mod` at `go 1.27.0` (Go 1.25 is out of support); deps wgpu v0.35.15 (naga v0.22.11, webgpu v0.6.3), gpucontext v0.32.3, gputypes v0.9.3, goffi v0.6.10, golang.org/x/sys v0.51.0; CI runs the newest Go (`stable`), the `go.mod` minimum, and the README parity check
+- **`App.MonitorSize`** (#511, by @dvoyni) — the size in device pixels of the monitor the window is on, so an app can choose windowed or fullscreen before going fullscreen; Windows the monitor nearest the window, macOS the window's screen, X11 the default screen (spans every monitor on a multi-head desktop), Wayland `ok=false`, browser `screen × devicePixelRatio`. The gg-using demos (`examples/mandelbrot`, `examples/ime-check`) moved to gogpu/gg (#602)
 - **macOS fullscreen fixes** — startup fullscreen is applied when the window is first shown (#642, by @janearc; part (a) of #514), and mouse moves keep arriving after a window leaves fullscreen (#565, fixes #552, by @dvoyni)
 - **Layout text on key events (#600)** (#632, reported by @Inmovilizame) — `gpucontext.KeyEvent.LayoutText` on key press (Shift and Caps Lock applied; Option/Meta, Alt, Ctrl and Command ignored; control text kept); macOS UCKeyTranslate, Windows ToUnicodeEx, X11/Wayland xkbcommon; delivered through `App.PollInputEvent()` and the `EventSource` callbacks
 - **macOS IME Command guard** (#638, fixes #635) — with the IME enabled, the non-composition `insertText:` path drops text while Command is held, matching `dispatchCharacters` in the IME-off path; committed composition text is unchanged. **Windows layout tests** (#639, test-only) unload the keyboard layouts they load
@@ -113,6 +114,7 @@ Our goal is to become the **reference graphics ecosystem** for Go — comparable
 
 | Version | Date | Key Changes |
 |---------|------|-------------|
+| **v0.56.6** | 2026-12-20 | **`App.MonitorSize`** (#511 @dvoyni) — monitor size in device pixels before going fullscreen (Windows nearest monitor; macOS the window's screen; X11 default screen spanning monitors; Wayland ok=false; browser screen×dpr). gg-using examples moved to gogpu/gg (#602). deps wgpu v0.35.15 (#527 Metal GPU-written textures @samyfodil, #524 DX12/Vulkan HAL allocations @Uzer007-admin). |
 | **v0.56.5** | 2026-12-20 | **macOS fullscreen fixes**: startup fullscreen applied when the window is first shown (#642 @janearc, part (a) of #514); mouse moves keep arriving after leaving fullscreen (#565 @dvoyni, fixes #552). deps wgpu v0.35.14 (#523 SPIR-V on Metal/GLES/DX12, #522 Metal host-writable write order, naga v0.22.11 `enable wgpu_f64;`, webgpu v0.6.3, x/sys v0.51.0). |
 | **v0.56.4** | 2026-12-16 | **macOS IME Command guard** (#638, fixes #635): the non-composition `insertText:` path drops text while Command is held (committed composition text unchanged); Windows layout tests unload the layouts they load (#639, test-only). deps wgpu v0.35.12 (#518 GLES `CopyTextureToBuffer`, #521 Metal point-list @samyfodil), goffi v0.6.10 (#158 arm64/Windows ABI, #159/#161 allocs), webgpu v0.6.2 (indirect). |
 | **v0.56.3** | 2026-12-15 | **Layout text on key events (#600)** (#632, reported by @Inmovilizame): `gpucontext.KeyEvent.LayoutText` on key press (Shift/Caps applied; Option/Meta, Alt, Ctrl and Command ignored; control text kept) through `App.PollInputEvent()` and the `EventSource` callbacks; macOS UCKeyTranslate, Windows ToUnicodeEx, X11/Wayland xkbcommon. deps wgpu v0.35.11 (#519 Metal present command buffer leak #460, #517 software fragment shader and vertex components @samyfodil). |
