@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from `WindowConfig.Fullscreen` at creation or from `SetFullscreen` while hidden, and `Show()` applies it once
   the window is on screen; later Hide/Show cycles keep the state the user toggled to. Part (a) of #514; the
   borderless option and `SetFullscreen` from `OnDraw` stay open.
+- **macOS: mouse moves keep arriving after a window leaves fullscreen** (#565, fixes #552, by @dvoyni). After a
+  window leaves native fullscreen, AppKit can tag mouse moves with the window that was under the cursor during
+  the animation, so `[NSEvent window]` is nil and the moves were dropped until the next click. A windowless
+  mouse move is now kept when the point is inside the window and the window server reports this window
+  frontmost there (its window number matches), with the point converted to window coordinates. Other
+  windowless events are dropped as before.
 
 ## [0.56.4] - 2026-12-16
 
