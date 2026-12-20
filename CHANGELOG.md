@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`App.MonitorSize`** (#511, by @dvoyni). Returns the size in device pixels of the monitor the window is on, so an app can choose between a window and fullscreen before going fullscreen. `ok` is false before the window exists and on platforms that cannot tell. Windows reports the monitor nearest the window (the area `SetFullscreen` covers); macOS the screen most of the window is on (on a screen with a camera notch fullscreen stops below the menu bar and is shorter than this); X11 the default X screen, which on a multi-head desktop spans every monitor and so is larger than the monitor fullscreen covers; Wayland returns `ok == false`; the browser reports `screen.width`/`height` times `devicePixelRatio`.
+
 ## [0.56.5] - 2026-12-20
 
 ### Changed
