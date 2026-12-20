@@ -48,9 +48,8 @@ jobs:
         # legs, whose `go test ./...` compiles every root-module package,
         # examples included. macOS runners are also the scarce queue that kept
         # cancelling this job with zero steps in 2026-12 (P3-CI-005), costing a
-        # re-run per green main/PR. The nested example modules (examples/ime-check,
-        # examples/mandelbrot) are covered by neither this job nor the tests,
-        # before or after this change.
+        # re-run per green main/PR. Nested modules with their own go.mod are
+        # covered by neither this job nor the tests, before or after this change.
         os: [ubuntu-latest, windows-latest]
 
     steps:
