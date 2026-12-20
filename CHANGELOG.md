@@ -7,9 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.56.6] - 2026-12-20
+
 ### Added
 
 - **`App.MonitorSize`** (#511, by @dvoyni). Returns the size in device pixels of the monitor the window is on, so an app can choose between a window and fullscreen before going fullscreen. `ok` is false before the window exists and on platforms that cannot tell. Windows reports the monitor nearest the window (the area `SetFullscreen` covers); macOS the screen most of the window is on (on a screen with a camera notch fullscreen stops below the menu bar and is shorter than this); X11 the default X screen, which on a multi-head desktop spans every monitor and so is larger than the monitor fullscreen covers; Wayland returns `ok == false`; the browser reports `screen.width`/`height` times `devicePixelRatio`.
+
+### Changed
+
+- **Dependencies: wgpu v0.35.14 → v0.35.15.** wgpu v0.35.15 is a PATCH with no public API change: Metal no longer writes into textures the GPU has written (#527, by @samyfodil) — a Metal texture now records when the GPU may write it (a `CopyBufferToTexture`/`CopyTextureToTexture` destination, a color, resolve or depth/stencil attachment of a render pass, or created with `StorageBinding`), and queue `WriteTexture` and pending writes respect it; DX12 and Vulkan HAL do fewer Go allocations in render recording and submission (#524, by @Uzer007-admin), with a partial texture-state commit fix in DX12. Dependencies are unchanged from v0.35.14 (naga v0.22.11, webgpu v0.6.3, golang.org/x/sys v0.51.0).
+- **Examples moved to the gg repository.** `examples/mandelbrot` and `examples/ime-check` — the two demos that drew through gg — now live in gogpu/gg as `gg/examples/mandelbrot` and `gg/examples/ime-check` (gogpu/gg#602), as modules on released gg v0.52.14 and gogpu v0.56.5. gogpu itself never depended on gg; the repository now has no gg reference, and `examples/` holds only root-module examples.
 
 ## [0.56.5] - 2026-12-20
 
