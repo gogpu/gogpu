@@ -394,7 +394,7 @@ jobs:
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         # gofmt's output changes between Go releases: run it on stable, not on
-        # the go.mod minimum (gg hit this on curve.go).
+        # the go.mod minimum.
         go-version: stable
         cache: true
 
@@ -470,7 +470,6 @@ jobs:
 
         check_ecosystem_dep "github.com/gogpu/wgpu" "gogpu/wgpu"
         check_ecosystem_dep "github.com/gogpu/naga" "gogpu/naga"
-        check_ecosystem_dep "github.com/gogpu/gg" "gogpu/gg"
         check_ecosystem_dep "github.com/go-webgpu/goffi" "go-webgpu/goffi"
 
         [ $WARNINGS -gt 0 ] && echo "::warning::$WARNINGS ecosystem dep(s) outdated. Run: go get <dep>@latest"
