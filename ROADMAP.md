@@ -25,10 +25,11 @@ Our goal is to become the **reference graphics ecosystem** for Go — comparable
 
 ---
 
-## Current State: v0.56.4
+## Current State: v0.56.5
 
 ✅ **Production-ready** with full feature set:
-- **Go 1.27 floor + wgpu v0.35.12** — `go.mod` at `go 1.27.0` (Go 1.25 is out of support); deps wgpu v0.35.12 (naga v0.22.9), gpucontext v0.32.3, gputypes v0.9.3, goffi v0.6.10; CI runs the newest Go (`stable`), the `go.mod` minimum, and the README parity check
+- **Go 1.27 floor + wgpu v0.35.14** — `go.mod` at `go 1.27.0` (Go 1.25 is out of support); deps wgpu v0.35.14 (naga v0.22.11, webgpu v0.6.3), gpucontext v0.32.3, gputypes v0.9.3, goffi v0.6.10, golang.org/x/sys v0.51.0; CI runs the newest Go (`stable`), the `go.mod` minimum, and the README parity check
+- **macOS fullscreen fixes** — startup fullscreen is applied when the window is first shown (#642, by @janearc; part (a) of #514), and mouse moves keep arriving after a window leaves fullscreen (#565, fixes #552, by @dvoyni)
 - **Layout text on key events (#600)** (#632, reported by @Inmovilizame) — `gpucontext.KeyEvent.LayoutText` on key press (Shift and Caps Lock applied; Option/Meta, Alt, Ctrl and Command ignored; control text kept); macOS UCKeyTranslate, Windows ToUnicodeEx, X11/Wayland xkbcommon; delivered through `App.PollInputEvent()` and the `EventSource` callbacks
 - **macOS IME Command guard** (#638, fixes #635) — with the IME enabled, the non-composition `insertText:` path drops text while Command is held, matching `dispatchCharacters` in the IME-off path; committed composition text is unchanged. **Windows layout tests** (#639, test-only) unload the keyboard layouts they load
 - **`HostLoop` (preview)** (#517, @dvoyni) — `NewHostLoop(app)` drives an `App` from a caller-owned main loop (`Start`, `PumpEvents`, `Running`, `ConsumeRedrawRequest`, `BeginFrame`, `EndFrame`, `Stop`) with no render thread; `Run` is rebuilt on the same steps. Preview: the rest of the base stack and the per-window provider/`WindowIdentity` API are still open; announced as a MINOR when complete
@@ -112,6 +113,7 @@ Our goal is to become the **reference graphics ecosystem** for Go — comparable
 
 | Version | Date | Key Changes |
 |---------|------|-------------|
+| **v0.56.5** | 2026-12-20 | **macOS fullscreen fixes**: startup fullscreen applied when the window is first shown (#642 @janearc, part (a) of #514); mouse moves keep arriving after leaving fullscreen (#565 @dvoyni, fixes #552). deps wgpu v0.35.14 (#523 SPIR-V on Metal/GLES/DX12, #522 Metal host-writable write order, naga v0.22.11 `enable wgpu_f64;`, webgpu v0.6.3, x/sys v0.51.0). |
 | **v0.56.4** | 2026-12-16 | **macOS IME Command guard** (#638, fixes #635): the non-composition `insertText:` path drops text while Command is held (committed composition text unchanged); Windows layout tests unload the layouts they load (#639, test-only). deps wgpu v0.35.12 (#518 GLES `CopyTextureToBuffer`, #521 Metal point-list @samyfodil), goffi v0.6.10 (#158 arm64/Windows ABI, #159/#161 allocs), webgpu v0.6.2 (indirect). |
 | **v0.56.3** | 2026-12-15 | **Layout text on key events (#600)** (#632, reported by @Inmovilizame): `gpucontext.KeyEvent.LayoutText` on key press (Shift/Caps applied; Option/Meta, Alt, Ctrl and Command ignored; control text kept) through `App.PollInputEvent()` and the `EventSource` callbacks; macOS UCKeyTranslate, Windows ToUnicodeEx, X11/Wayland xkbcommon. deps wgpu v0.35.11 (#519 Metal present command buffer leak #460, #517 software fragment shader and vertex components @samyfodil). |
 | **v0.56.2** | 2026-12-15 | **gpucontext v0.32.3 compatibility**: `EventSource.OnKeyPress`/`OnKeyRelease` take `gpucontext.KeyEvent` (`LayoutText` populated in the following layout-text release), restoring the build with gpucontext v0.32.3 (g3d v0.1.13). Also `Config.RequiredFeatures` (#510 @dvoyni), X11 `Maximize`/`IsMaximized` via `_NET_WM_STATE` (#498), and **`HostLoop` preview** (#517 @dvoyni) — `NewHostLoop(app)`: a caller-owned main loop (`Start`/`PumpEvents`/`BeginFrame`/`EndFrame`/`Stop`), announced as a MINOR when the rest of the stack lands. deps gpucontext v0.32.3, wgpu v0.35.10. |

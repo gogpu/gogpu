@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.56.5] - 2026-12-20
+
+### Changed
+
+- **Dependencies: wgpu v0.35.12 → v0.35.14.** wgpu v0.35.13 and v0.35.14 are PATCH releases with no public API
+  change. v0.35.13 runs SPIR-V shader modules on Metal, GLES and DX12 (#523, by @samyfodil) — they compiled only
+  WGSL modules from naga IR and failed a SPIR-V module at pipeline creation; DX12 lowers a SPIR-V source (magic
+  number) and keeps taking other words as pre-compiled bytecode. It also keeps queue order in Metal for writes
+  into host-writable textures, with completion tracking fail-closed (#522, by @samyfodil), and carries naga
+  v0.22.10 (MSL fixes: entry-point globals, scalar `distance`/`length`, fixed-size array stride padding). v0.35.14
+  carries naga v0.22.11 — WGSL `f64` and the `lf` literal suffix now require `enable wgpu_f64;`, matching Rust
+  naga (migration: add `enable wgpu_f64;` at the top of any WGSL shader that uses `f64` or `lf`) — and webgpu
+  v0.6.3 (indirect).
+- **Dependencies: golang.org/x/sys v0.47.0 → v0.51.0.** Selected through the module graph by wgpu v0.35.14;
+  x/sys v0.51.0's `go.mod` requires Go 1.26.0, covered by our Go 1.27 floor (floor unchanged).
+
 ### Fixed
 
 - **macOS: startup fullscreen is applied when the window is first shown** (#642, by @janearc). AppKit ignores
