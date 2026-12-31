@@ -596,7 +596,14 @@ func (w *x11PlatformWindow) MonitorSize() (width, height int, ok bool) {
 
 func (w *x11PlatformWindow) SetHeaderAlignment(_ int) {} // X11 title bar is compositor-controlled
 
-func (w *x11PlatformWindow) Close() { w.inner().CloseWindow() }
+func (w *x11PlatformWindow) Close() {
+	if w.secondary != nil {
+		w.secondary.platform.RequestCloseEvent()
+		w.platform.WakeUp()
+		return
+	}
+	w.inner().CloseWindow()
+}
 
 func (w *x11PlatformWindow) Show() {
 	if err := w.inner().MapWindow(); err != nil {

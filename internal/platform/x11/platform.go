@@ -2658,6 +2658,26 @@ func (p *Platform) CloseWindow() {
 	w.eventMu.Unlock()
 }
 
+// RequestCloseEvent marks the window for closing and queues an EventTypeClose.
+// Secondary windows use this because the application only checks ShouldClose
+// on the primary window. If a close event is already pending, another request
+// is merged into it. After that event is delivered, a new request (for example
+// following a canceled close) queues a new event.
+func (p *Platform) RequestCloseEvent() {
+	w := p.primary
+	w.eventMu.Lock()
+	defer w.eventMu.Unlock()
+	w.shouldClose = true
+
+	ev := PlatformEvent{Type: EventTypeClose}
+	pending := w.events.CoalesceLast(func(e PlatformEvent) bool {
+		return e.Type == EventTypeClose
+	}, ev)
+	if !pending {
+		w.events.Push(ev)
+	}
+}
+
 // SetCursor changes the mouse cursor shape using the standard X11 cursor font.
 // cursorID maps to gpucontext.CursorShape values (0-11).
 func (p *Platform) SetCursor(cursorID int) {
