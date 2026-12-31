@@ -128,6 +128,13 @@ type Config struct {
 	// DeviceProvider is the one that has to say.
 	RequiredFeatures gputypes.Features
 
+	// PreferredStorageBuffersPerShaderStage requests a higher WebGPU device
+	// limit in the browser if the selected adapter supports it. Zero keeps
+	// the browser default. An unsupported preference is ignored, not a
+	// device creation failure. Check the device limits before using it.
+	// Native device creation already uses the adapter limits.
+	PreferredStorageBuffersPerShaderStage uint32
+
 	// RenderMode controls 2D rendering path selection (ADR-020).
 	// RenderModeAuto (default): CPU rasterizer on software adapter, GPU on real hardware.
 	// Can be overridden via GOGPU_RENDER_MODE=auto|cpu|gpu environment variable.
@@ -426,6 +433,13 @@ func (c Config) WithTransparent(transparent bool) Config {
 // call it once with everything the app needs rather than once per feature.
 func (c Config) WithRequiredFeatures(features gputypes.Features) Config {
 	c.RequiredFeatures = features
+	return c
+}
+
+// WithPreferredStorageBuffersPerShaderStage asks for n storage buffer
+// bindings per shader stage when supported. See Config.PreferredStorageBuffersPerShaderStage.
+func (c Config) WithPreferredStorageBuffersPerShaderStage(n uint32) Config {
+	c.PreferredStorageBuffersPerShaderStage = n
 	return c
 }
 

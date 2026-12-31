@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -324,7 +325,8 @@ type Renderer struct {
 	powerPreference gputypes.PowerPreference
 
 	// requiredFeatures are the optional device features Config asked for.
-	requiredFeatures gputypes.Features
+	requiredFeatures                      gputypes.Features
+	preferredStorageBuffersPerShaderStage uint32
 
 	// Primary RenderTarget — backward compatibility for single-window API.
 	// TODO(lifecycle-phase3): remove once all callers use per-window surfaces.
@@ -352,20 +354,21 @@ type Renderer struct {
 // returns the error with the renderer as far as it got, for the caller to
 // tear down in the order a started one is: Destroy, then the platform, then
 // ReleaseInstance (see App.shutdown).
-func newRenderer(platWin platform.PlatformWindow, graphicsAPI types.GraphicsAPI, vsync bool, powerPref gputypes.PowerPreference, transparent bool, requiredFeatures gputypes.Features) (*Renderer, error) {
+func newRenderer(platWin platform.PlatformWindow, cfg Config) (*Renderer, error) {
 	r := &Renderer{
-		powerPreference:  powerPref,
-		requiredFeatures: requiredFeatures,
+		powerPreference:                       cfg.PowerPreference,
+		requiredFeatures:                      cfg.RequiredFeatures,
+		preferredStorageBuffersPerShaderStage: cfg.PreferredStorageBuffersPerShaderStage,
 	}
 	r.primary = &RenderTarget{
 		renderer:    r,
 		platWindow:  platWin,
-		vsync:       vsync,
-		transparent: transparent,
+		vsync:       cfg.VSync,
+		transparent: cfg.Transparent,
 	}
 
 	// Phase 1: Create GPU instance with backend mask (may include multiple backends).
-	if err := r.initInstance(graphicsAPI); err != nil {
+	if err := r.initInstance(cfg.GraphicsAPI); err != nil {
 		return r, err
 	}
 
@@ -417,7 +420,7 @@ var defaultHeadlessRuntime = headlessRuntime{
 	},
 }
 
-func newHeadlessRendererWithRuntime(graphicsAPI []types.GraphicsAPI, runtime headlessRuntime) (*Renderer, error) {
+func newHeadlessRendererWithRuntime(graphicsAPI []types.GraphicsAPI, rt headlessRuntime) (*Renderer, error) {
 	api := types.GraphicsAPISoftware
 	if len(graphicsAPI) > 1 {
 		return nil, errors.New("gogpu: NewHeadlessRenderer accepts at most one graphics API")
@@ -431,11 +434,11 @@ func newHeadlessRendererWithRuntime(graphicsAPI []types.GraphicsAPI, runtime hea
 	}
 	r.primary = &RenderTarget{renderer: r}
 
-	if err := runtime.initInstance(r, api); err != nil {
+	if err := rt.initInstance(r, api); err != nil {
 		r.ReleaseInstance()
 		return nil, err
 	}
-	if err := runtime.initAdapterDevice(r); err != nil {
+	if err := rt.initAdapterDevice(r); err != nil {
 		r.Destroy()
 		r.ReleaseInstance()
 		return nil, err
@@ -489,16 +492,30 @@ func (r *Renderer) initAdapterDevice(surfaceHint *wgpu.Surface) error {
 	// any consumer reaching for one through DeviceProvider - a non-zero
 	// firstInstance on a direct draw, say, which wgpu gates on
 	// IndirectFirstInstance.
-	r.device, err = r.adapter.RequestDevice(&wgpu.DeviceDescriptor{
+	desc := &wgpu.DeviceDescriptor{
 		Label:            "gogpu",
 		RequiredFeatures: r.requiredFeatures,
-	})
+	}
+	// Only the browser treats a sparse limits descriptor as overrides.
+	// Native wgpu uses the adapter's limits for a zero-value descriptor.
+	if runtime.GOOS == "js" {
+		desc.RequiredLimits = browserDeviceLimits(r.preferredStorageBuffersPerShaderStage, r.adapter.Limits())
+	}
+	r.device, err = r.adapter.RequestDevice(desc)
 	if err != nil {
 		supported := r.adapter.Features()
 		return fmt.Errorf("%w: request device with features %s (adapter lacks %s; supports %s): %w", ErrNoGPU,
 			featureNames(r.requiredFeatures), featureNames(r.requiredFeatures&^supported), featureNames(supported), err)
 	}
 	return nil
+}
+
+func browserDeviceLimits(preferred uint32, supported gputypes.Limits) gputypes.Limits {
+	if preferred <= gputypes.DefaultLimits().MaxStorageBuffersPerShaderStage ||
+		preferred > supported.MaxStorageBuffersPerShaderStage {
+		return gputypes.Limits{}
+	}
+	return gputypes.Limits{MaxStorageBuffersPerShaderStage: preferred}
 }
 
 // featureNames names the features of set, as "IndirectFirstInstance,

@@ -120,6 +120,15 @@ go run github.com/go-webgpu/webgpu/cmd/setup@latest
 
 > **Note:** Rust backend requires [wgpu-native](https://github.com/gfx-rs/wgpu-native/releases/tag/v29.0.0.0). See [go-webgpu/webgpu](https://github.com/go-webgpu/webgpu) for setup.
 
+### Browser storage buffer limits
+
+WebGPU can grant fewer storage buffers per shader stage than the adapter
+supports. If an optional pipeline needs nine instead of the default eight,
+use `gogpu.DefaultConfig().WithPreferredStorageBuffersPerShaderStage(9)`.
+The browser requests nine only on adapters that support it. Otherwise device
+creation keeps the default limits. Check `device.Limits().MaxStorageBuffersPerShaderStage`
+before creating the optional pipeline. Native device requests are unchanged.
+
 ### Graphics API Selection
 
 Graphics API (Vulkan/DX12/Metal/GLES) is selected independently from the backend:

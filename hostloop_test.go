@@ -11,7 +11,6 @@ import (
 	"github.com/gogpu/gogpu/input"
 	"github.com/gogpu/gogpu/internal/platform"
 	"github.com/gogpu/gpucontext"
-	"github.com/gogpu/gputypes"
 )
 
 // queuedEventManager returns its events from PollEvents in order, then
@@ -59,7 +58,7 @@ func mockedPlatform(t *testing.T, window platform.PlatformWindow, events ...plat
 	oldManager := newPlatformManagerFn
 	newPlatformManagerFn = func() platform.PlatformManager { return manager }
 	oldRenderer := newRendererFn
-	newRendererFn = func(platformWindow platform.PlatformWindow, _ types.GraphicsAPI, _ bool, _ gputypes.PowerPreference, _ bool, _ gputypes.Features) (*Renderer, error) {
+	newRendererFn = func(platformWindow platform.PlatformWindow, _ Config) (*Renderer, error) {
 		renderer := &Renderer{}
 		width, height := platformWindow.PhysicalSize()
 		renderer.primary = &RenderTarget{
@@ -335,7 +334,7 @@ func TestHostLoop_StartAgainAfterFailedStart(t *testing.T) {
 	t.Cleanup(runtime.UnlockOSThread)
 	workingRenderer := newRendererFn
 	errNoGPU := errors.New("no GPU")
-	newRendererFn = func(platform.PlatformWindow, types.GraphicsAPI, bool, gputypes.PowerPreference, bool, gputypes.Features) (*Renderer, error) {
+	newRendererFn = func(platform.PlatformWindow, Config) (*Renderer, error) {
 		return nil, errNoGPU
 	}
 
@@ -380,7 +379,7 @@ func TestHostLoop_StopAfterFailedStartDoesNothing(t *testing.T) {
 	newPlatformManagerFn = func() platform.PlatformManager { return manager }
 	errNoGPU := errors.New("no GPU")
 	oldRenderer := newRendererFn
-	newRendererFn = func(platform.PlatformWindow, types.GraphicsAPI, bool, gputypes.PowerPreference, bool, gputypes.Features) (*Renderer, error) {
+	newRendererFn = func(platform.PlatformWindow, Config) (*Renderer, error) {
 		return nil, errNoGPU
 	}
 	t.Cleanup(func() {
@@ -468,7 +467,7 @@ func TestHostLoop_StartReleasesFailedRendererAroundPlatform(t *testing.T) {
 	newPlatformManagerFn = func() platform.PlatformManager { return manager }
 	oldRenderer := newRendererFn
 	// The renderer got as far as an instance and an adapter, then failed.
-	newRendererFn = func(platform.PlatformWindow, types.GraphicsAPI, bool, gputypes.PowerPreference, bool, gputypes.Features) (*Renderer, error) {
+	newRendererFn = func(platform.PlatformWindow, Config) (*Renderer, error) {
 		if err := renderer.initInstance(types.GraphicsAPISoftware); err != nil {
 			t.Fatalf("software instance: %v", err)
 		}

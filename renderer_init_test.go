@@ -297,6 +297,34 @@ func TestInitAdapterDevice_StructFieldSet(t *testing.T) {
 	// If this compiles, the field is wired correctly.
 }
 
+func TestBrowserStorageBufferPreference(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		preferred, supported, want uint32
+	}{
+		{"default", 0, 16, 0},
+		{"below baseline", 4, 16, 0},
+		{"baseline", 8, 16, 0},
+		{"insufficient", 9, 8, 0},
+		{"exact", 9, 9, 9},
+		{"only requested limit", 9, 16, 9},
+		{"unsupported", 17, 16, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			if tc.preferred != 0 {
+				cfg = cfg.WithPreferredStorageBuffersPerShaderStage(tc.preferred)
+			}
+			adapter := gputypes.DefaultLimits()
+			adapter.MaxStorageBuffersPerShaderStage = tc.supported
+			got := browserDeviceLimits(cfg.PreferredStorageBuffersPerShaderStage, adapter)
+			if want := (gputypes.Limits{MaxStorageBuffersPerShaderStage: tc.want}); got != want {
+				t.Fatalf("requested limits = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
 // TestFeatureNames checks that a failed device request names the features,
 // not their mask: an app reads from it which request to drop.
 func TestFeatureNames(t *testing.T) {

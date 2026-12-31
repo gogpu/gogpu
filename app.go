@@ -908,10 +908,7 @@ func (a *App) initRenderer(platWindow platform.PlatformWindow) error {
 	// Initialize renderer on render thread (all GPU operations must be on same thread)
 	var initErr error
 	a.renderLoop.RunOnRenderThreadVoid(func() {
-		a.renderer, initErr = newRendererFn(
-			platWindow, a.config.GraphicsAPI, a.config.VSync, a.config.PowerPreference,
-			a.config.Transparent, a.config.RequiredFeatures,
-		)
+		a.renderer, initErr = newRendererFn(platWindow, a.config)
 		if a.renderer != nil {
 			// Loss delivery (P2-API-009): the render thread nudges the event
 			// loop after recording a loss, so delivery does not wait for an
